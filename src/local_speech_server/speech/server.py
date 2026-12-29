@@ -109,6 +109,9 @@ def build_speech_app(
                     "label": engine_info(engine).label,
                     "languages": list(engine_languages(engine)),
                     "missing_modules": list(missing_engine_modules(engine)),
+                    "missing_modules_by_engine": {
+                        eid: list(missing_engine_modules(eid)) for eid in tts_engine_ids()
+                    },
                     "extra_name": engine_info(engine).extra_name,
                     "voices_dir": str(resolved_voices),
                 },

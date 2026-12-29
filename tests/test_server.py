@@ -63,6 +63,12 @@ def test_speech_server_endpoints(tmp_path):
     assert ready["status"] == "ready"
     assert ready["stt"]["model"] == "small"
     assert ready["tts"]["engine"] == "piper"
+    assert set(ready["tts"]["missing_modules_by_engine"]) >= {
+        "piper",
+        "neutts-mini",
+        "kartoffel-nano",
+    }
+    assert ready["tts"]["missing_modules_by_engine"]["piper"] == []
 
     # JSON STT
     res = client.post(
@@ -94,3 +100,51 @@ def test_speech_server_endpoints(tmp_path):
     # HF auth status
     hf_res = client.get("/v1/auth/hf").json()
     assert hf_res["ready"] is True
+
+
+def test_http_speaker_missing_engine_modules(monkeypatch, tmp_path):
+    import io
+    import json
+    import urllib.request
+
+    from local_speech_server.speech.http_client import HttpSpeaker
+
+    payloads = [
+        {
+            "tts": {
+                "engine": "piper",
+                "missing_modules": [],
+                "missing_modules_by_engine": {
+                    "piper": [],
+                    "neutts-mini": [],
+                    "kartoffel-nano": ["onnxruntime"],
+                },
+            }
+        }
+    ]
+    calls = 0
+
+    def fake_urlopen(url, timeout=0):
+        nonlocal calls
+        calls += 1
+        assert url.endswith("/readyz")
+        return io.BytesIO(json.dumps(payloads[0]).encode("utf-8"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    speaker = HttpSpeaker("http://127.0.0.1:7900", tmp_path, engine="neutts-mini")
+    assert speaker.missing_engine_modules("neutts-mini") == []
+    assert speaker.missing_engine_modules("kartoffel-nano") == ["onnxruntime"]
+    assert calls == 1  # cached
+
+    # Legacy server without missing_modules_by_engine avoids false positives for other engines
+    payloads[0] = {"tts": {"engine": "piper", "missing_modules": []}}
+    legacy = HttpSpeaker("http://127.0.0.1:7900", tmp_path, engine="neutts-mini")
+    assert legacy.missing_engine_modules("neutts-mini") == []
+    assert legacy.missing_engine_modules("piper") == []
+
+    def boom(url, timeout=0):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    offline = HttpSpeaker("http://127.0.0.1:7900", tmp_path, engine="neutts-mini")
+    assert offline.missing_engine_modules("neutts-mini") == []

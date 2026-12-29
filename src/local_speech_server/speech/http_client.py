@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -85,6 +86,8 @@ class HttpTranscriber:
 class HttpSpeaker:
     """Drop-in ``Speaker`` proxy forwarding synthesis to ``wk speech-server``."""
 
+    _MISSING_CACHE_TTL_S = 5.0
+
     def __init__(
         self,
         endpoint: str,
@@ -96,6 +99,43 @@ class HttpSpeaker:
         self.voices_dir = Path(voices_dir)
         self.engine = normalize_engine_id(engine)
         self._voices: dict[str, str] = {}
+        self._missing_cache: tuple[float, dict[str, list[str]]] | None = None
+
+    def missing_engine_modules(self, engine: str | None = None) -> list[str]:
+        """Query the remote speech server for missing optional modules."""
+        wanted = normalize_engine_id(engine or self.engine)
+        now = time.monotonic()
+        if (
+            self._missing_cache is not None
+            and (now - self._missing_cache[0]) < self._MISSING_CACHE_TTL_S
+        ):
+            return list(self._missing_cache[1].get(wanted, ()))
+
+        parsed: dict[str, list[str]] = {}
+        try:
+            with urllib.request.urlopen(f"{self.endpoint}/readyz", timeout=2.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            self._missing_cache = (now, parsed)
+            return []
+
+        tts = data.get("tts") if isinstance(data, dict) else None
+        if isinstance(tts, dict):
+            by_engine = tts.get("missing_modules_by_engine")
+            if isinstance(by_engine, dict):
+                parsed = {
+                    normalize_engine_id(str(k)): [str(m) for m in v]
+                    for k, v in by_engine.items()
+                    if isinstance(v, list)
+                }
+            elif isinstance(tts.get("engine"), str) and isinstance(
+                tts.get("missing_modules"), list
+            ):
+                parsed = {
+                    normalize_engine_id(tts["engine"]): [str(m) for m in tts["missing_modules"]]
+                }
+        self._missing_cache = (now, parsed)
+        return list(parsed.get(wanted, ()))
 
     def set_transcriber(self, _transcriber: Any) -> None:
         return None
