@@ -18,6 +18,7 @@ from local_speech_server.speech.tinyasr import (
     TINYASR_MODEL_INFO,
     TinyAsrModelInfo,
     TinyAsrRuntime,
+    ensure_tinyasr_library,
     is_tinyasr_model,
 )
 from local_speech_server.speech.whisper import (
@@ -44,6 +45,7 @@ __all__ = [
     "WhisperDownloadError",
     "WhisperModelInfo",
     "detect_text_language",
+    "ensure_tinyasr_library",
     "is_tinyasr_model",
     "normalize_language",
     "strip_markdown_for_speech",

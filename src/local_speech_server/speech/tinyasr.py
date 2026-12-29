@@ -19,12 +19,17 @@ from __future__ import annotations
 
 import ctypes
 import gzip
+import hashlib
+import io
 import json
 import os
+import platform
 import shutil
 import sys
 import threading
 import time
+import urllib.request
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +40,15 @@ from local_speech_server.core.atomic_io import atomic_open, interprocess_lock
 TINYASR_MODEL_ID = "tinyasr"
 TINYASR_HF_REPO_ID = "TelegramMessenger/TinyASR"
 TINYASR_EXPECTED_VERSION = 10
+TINYASR_RELEASE_TAG = "v0.1.0"
+TINYASR_WINDOWS_X64_ARCHIVE_URL = (
+    f"https://github.com/zubtsov/tinyasr/releases/download/"
+    f"{TINYASR_RELEASE_TAG}/tinyasr-{TINYASR_RELEASE_TAG}-windows-x64.zip"
+)
+TINYASR_WINDOWS_X64_ARCHIVE_SHA256 = (
+    "265fa2c319e778bccdef21d22b467206eb5c95c4dc23da6371c4bef91e0f02a3"
+)
+TINYASR_WINDOWS_X64_DLL_SHA256 = "857b9100f652f3366bca12a05b775b8b01111014a7db851762d64758c26e3359"
 
 #: Aliases accepted on CLI / env / UI for Telegram's TinyASR model.
 TINYASR_ALIASES = frozenset(
@@ -67,6 +81,7 @@ TINYASR_REQUIRED_PACKS: tuple[str, ...] = ("en-ru-uk", "fr-de")
 _TINYASR_DIR_ENVS = ("LOCAL_SPEECH_TINYASR_DIR", "WILHELM_TINYASR_DIR")
 _TINYASR_DLL_ENVS = ("LOCAL_SPEECH_TINYASR_DLL", "WILHELM_TINYASR_DLL")
 _TINYASR_REVISION_ENVS = ("LOCAL_SPEECH_TINYASR_REVISION", "WILHELM_TINYASR_REVISION")
+_TINYASR_RELEASE_URL_ENV = "LOCAL_SPEECH_TINYASR_RELEASE_URL"
 _TINYASR_DIR_ENV = _TINYASR_DIR_ENVS[0]
 _TINYASR_DLL_ENV = _TINYASR_DLL_ENVS[0]
 _TINYASR_REVISION_ENV = _TINYASR_REVISION_ENVS[0]
@@ -110,12 +125,12 @@ def default_tinyasr_dir() -> Path:
 
 
 def default_tinyasr_dll_path() -> Path:
-    """Locate the external TinyASR shared library for the current platform.
+    """Locate the native TinyASR shared library for the current platform.
 
-    ``dkaraush/tinyasr`` is licensed under GPL-3.0-or-later and is therefore
-    not bundled inside this MIT-licensed package. Supply its compiled shared
-    library via ``$LOCAL_SPEECH_TINYASR_DLL`` (or ``$WILHELM_TINYASR_DLL``)
-    or place it inside ``~/.local-speech-server/tinyasr/``.
+    Checks ``$LOCAL_SPEECH_TINYASR_DLL`` (or ``$WILHELM_TINYASR_DLL``) first,
+    then falls back to ``~/.local-speech-server/tinyasr/<lib>``. On Windows x64,
+    :func:`ensure_tinyasr_library` automatically downloads and verifies
+    ``tinyasr.dll`` from ``zubtsov/tinyasr`` GitHub Releases on first use.
     """
     env = _first_env(_TINYASR_DLL_ENVS)
     if env:
@@ -126,6 +141,115 @@ def default_tinyasr_dll_path() -> Path:
         else ("libtinyasr.dylib" if sys.platform == "darwin" else "libtinyasr.so")
     )
     return default_tinyasr_dir() / lib_name
+
+
+def _is_windows_x64() -> bool:
+    return sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64")
+
+
+def _download_bytes(url: str, *, timeout: float = 60.0) -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "local-speech-server/0.1 (tinyasr-downloader)"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def ensure_tinyasr_library(
+    dll_path: Path | None = None,
+    *,
+    download_url: str | None = None,
+    expected_archive_sha256: str | None = None,
+    expected_dll_sha256: str | None = None,
+    download_attempts: int = 4,
+    download_backoff: float = 2.0,
+    sleep: Callable[[float], None] = time.sleep,
+    fetch_bytes: Callable[[str], bytes] | None = None,
+) -> Path:
+    """Ensure the native TinyASR shared library exists locally, downloading it on Windows x64."""
+    explicit_env = bool(_first_env(_TINYASR_DLL_ENVS))
+    path = Path(dll_path) if dll_path is not None else default_tinyasr_dll_path()
+    if path.is_file() and path.stat().st_size > 0:
+        return path
+
+    # Never silently overwrite a missing user-specified explicit DLL override.
+    if explicit_env and dll_path is None:
+        return path
+
+    custom_url = (download_url or os.environ.get(_TINYASR_RELEASE_URL_ENV) or "").strip()
+    if not custom_url and not _is_windows_x64():
+        return path
+
+    url = custom_url or TINYASR_WINDOWS_X64_ARCHIVE_URL
+    want_archive_sha = (
+        expected_archive_sha256
+        if expected_archive_sha256 is not None
+        else (None if custom_url else TINYASR_WINDOWS_X64_ARCHIVE_SHA256)
+    )
+    want_dll_sha = (
+        expected_dll_sha256
+        if expected_dll_sha256 is not None
+        else (None if custom_url else TINYASR_WINDOWS_X64_DLL_SHA256)
+    )
+    fetcher = fetch_bytes or _download_bytes
+
+    with interprocess_lock(path.parent / ".tinyasr.lock", timeout=120.0):
+        if path.is_file() and path.stat().st_size > 0:
+            return path
+        attempts = max(1, download_attempts)
+        archive_bytes: bytes | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                archive_bytes = fetcher(url)
+                break
+            except Exception as exc:
+                if attempt >= attempts:
+                    raise RuntimeError(
+                        f"Could not download TinyASR binary archive from {url} ({exc})."
+                    ) from exc
+                delay = min(max(0.0, download_backoff) * 2 ** (attempt - 1), 30.0)
+                print(
+                    f"[local-speech-server] TinyASR binary download failed ({exc}); "
+                    f"retrying in {delay:g}s (attempt {attempt + 1}/{attempts}) ...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                sleep(delay)
+        assert archive_bytes is not None
+
+        if want_archive_sha:
+            actual_archive_sha = hashlib.sha256(archive_bytes).hexdigest().lower()
+            if actual_archive_sha != want_archive_sha.lower():
+                raise RuntimeError(
+                    f"TinyASR archive SHA-256 mismatch for {url}: "
+                    f"got {actual_archive_sha}, expected {want_archive_sha.lower()}."
+                )
+
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
+            members = {Path(name).name.lower(): name for name in zf.namelist()}
+            dll_member = members.get(path.name.lower()) or members.get("tinyasr.dll")
+            if not dll_member:
+                raise RuntimeError(
+                    f"TinyASR archive from {url} did not contain {path.name!r} or 'tinyasr.dll'."
+                )
+            dll_bytes = zf.read(dll_member)
+            if want_dll_sha:
+                actual_dll_sha = hashlib.sha256(dll_bytes).hexdigest().lower()
+                if actual_dll_sha != want_dll_sha.lower():
+                    raise RuntimeError(
+                        f"tinyasr.dll SHA-256 mismatch: "
+                        f"got {actual_dll_sha}, expected {want_dll_sha.lower()}."
+                    )
+            with atomic_open(path) as out_fh:
+                out_fh.write(dll_bytes)
+            for meta_name in ("LICENSE", "BUILD_INFO.json"):
+                meta_member = members.get(meta_name.lower())
+                if meta_member:
+                    meta_dest = path.parent / f"tinyasr.{meta_name}"
+                    with atomic_open(meta_dest) as meta_fh:
+                        meta_fh.write(zf.read(meta_member))
+    return path
 
 
 def _resolve_tinyasr_revision() -> str | None:
@@ -235,13 +359,20 @@ def _bind_tinyasr_c_api(lib: ctypes.CDLL) -> ctypes.CDLL:
     return lib
 
 
-def load_tinyasr_library(dll_path: Path | None = None) -> ctypes.CDLL:
+def load_tinyasr_library(
+    dll_path: Path | None = None,
+    *,
+    auto_download: bool = True,
+) -> ctypes.CDLL:
     """Load and verify the native TinyASR shared library."""
     path = Path(dll_path) if dll_path is not None else default_tinyasr_dll_path()
+    if not path.is_file() and auto_download and dll_path is None:
+        path = ensure_tinyasr_library(None)
     if not path.is_file():
         raise FileNotFoundError(
             f"TinyASR native library not found at {path}. "
-            "TinyASR (dkaraush/tinyasr, GPL-3.0-or-later) is not bundled in this MIT package: "
+            "TinyASR (dkaraush/tinyasr, Apache-2.0) prebuilt Windows x64 binaries are "
+            "published at https://github.com/zubtsov/tinyasr/releases: "
             f"set {_TINYASR_DLL_ENV} (or place the compiled library at {path}), "
             "or select a faster-whisper model (e.g. 'small' or 'large-v3-turbo')."
         )
@@ -301,6 +432,7 @@ class TinyAsrRuntime:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.model_dir = Path(model_dir) if model_dir is not None else default_tinyasr_dir()
+        self._explicit_dll_path = dll_path is not None or bool(_first_env(_TINYASR_DLL_ENVS))
         self.dll_path = Path(dll_path) if dll_path is not None else default_tinyasr_dll_path()
         self.threads = max(1, int(threads if threads is not None else min(4, os.cpu_count() or 1)))
         self.beam = max(0, int(beam))
@@ -333,13 +465,20 @@ class TinyAsrRuntime:
             download_backoff=self.download_backoff,
             sleep=self._sleep,
         )
+        if not self._explicit_dll_path and not self.dll_path.is_file():
+            ensure_tinyasr_library(
+                self.dll_path,
+                download_attempts=self.download_attempts,
+                download_backoff=self.download_backoff,
+                sleep=self._sleep,
+            )
         vad_path = model_dir / TINYASR_VAD_FILE
         lid_path = model_dir / TINYASR_LID_FILE
         with self._lock:
             if self._closed:
                 raise RuntimeError("TinyAsrRuntime is closed.")
             if self._lib is None:
-                self._lib = load_tinyasr_library(self.dll_path)
+                self._lib = load_tinyasr_library(self.dll_path, auto_download=False)
             lib = self._lib
             vad_bytes = vad_path.read_bytes()
             if not self._lid:

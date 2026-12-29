@@ -28,9 +28,9 @@ local-speech-download-voices
 local-speech-server --stt-model small --tts-engine piper
 ```
 
-## Optional TinyASR backend (GPL-3.0 notice)
+## Optional TinyASR backend
 
-This repository is **MIT-licensed** and intentionally does **not** bundle `tinyasr.dll` / `libtinyasr.so` from [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) (which is GPL-3.0-or-later). To use `--stt-model tinyasr`, build or obtain the shared library separately and point `LOCAL_SPEECH_TINYASR_DLL` (or `WILHELM_TINYASR_DLL`) to it, or place it in `~/.local-speech-server/tinyasr/`.
+[`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) is licensed under **Apache-2.0**. On Windows x64, selecting `--stt-model tinyasr` automatically downloads and SHA-256-verifies `tinyasr.dll` from [`zubtsov/tinyasr` GitHub Releases](https://github.com/zubtsov/tinyasr/releases) into `~/.local-speech-server/tinyasr/`, and downloads the INT4 model packs lazily from [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR). You can also point `LOCAL_SPEECH_TINYASR_DLL` (or `WILHELM_TINYASR_DLL`) to your own compiled shared library on any platform.
 
 ## Development
 

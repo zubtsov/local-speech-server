@@ -190,5 +190,64 @@ def test_missing_tinyasr_dll_reports_clear_license_and_env_hint(tmp_path, monkey
     missing = tmp_path / "missing-tinyasr.dll"
     monkeypatch.setenv("LOCAL_SPEECH_TINYASR_DLL", str(missing))
     assert tinyasr_module.default_tinyasr_dll_path() == missing
-    with pytest.raises(FileNotFoundError, match="GPL-3.0"):
+    with pytest.raises(FileNotFoundError, match="Apache-2.0"):
         tinyasr_module.load_tinyasr_library()
+
+
+def test_ensure_tinyasr_library_downloads_verifies_and_caches(tmp_path):
+    import hashlib
+    import io
+    import zipfile
+
+    dll_payload = b"MZ-fake-tinyasr-dll-payload"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("tinyasr.dll", dll_payload)
+        zf.writestr("LICENSE", "Apache License 2.0\n")
+        zf.writestr("BUILD_INFO.json", '{"api_version": 10}\n')
+    archive = buf.getvalue()
+    archive_sha = hashlib.sha256(archive).hexdigest()
+    dll_sha = hashlib.sha256(dll_payload).hexdigest()
+
+    dest = tmp_path / "tinyasr" / "tinyasr.dll"
+    calls: list[str] = []
+
+    def fake_fetch(url: str) -> bytes:
+        calls.append(url)
+        return archive
+
+    result = tinyasr_module.ensure_tinyasr_library(
+        dest,
+        download_url="https://example.invalid/tinyasr.zip",
+        expected_archive_sha256=archive_sha,
+        expected_dll_sha256=dll_sha,
+        fetch_bytes=fake_fetch,
+        sleep=lambda _: None,
+    )
+    assert result == dest
+    assert dest.read_bytes() == dll_payload
+    assert (dest.parent / "tinyasr.LICENSE").read_text() == "Apache License 2.0\n"
+    assert (dest.parent / "tinyasr.BUILD_INFO.json").read_text() == '{"api_version": 10}\n'
+    assert calls == ["https://example.invalid/tinyasr.zip"]
+
+    # Cached file skips re-download.
+    calls.clear()
+    tinyasr_module.ensure_tinyasr_library(
+        dest,
+        download_url="https://example.invalid/tinyasr.zip",
+        fetch_bytes=fake_fetch,
+    )
+    assert calls == []
+
+
+def test_ensure_tinyasr_library_rejects_sha256_mismatch(tmp_path):
+    dest = tmp_path / "tinyasr" / "tinyasr.dll"
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
+        tinyasr_module.ensure_tinyasr_library(
+            dest,
+            download_url="https://example.invalid/tinyasr.zip",
+            expected_archive_sha256="0" * 64,
+            fetch_bytes=lambda _url: b"corrupted",
+            sleep=lambda _: None,
+        )
+    assert not dest.exists()
