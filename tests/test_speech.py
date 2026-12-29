@@ -656,7 +656,9 @@ def test_register_windows_cuda_dlls_defers_cudnn_to_cuda_torch(tmp_path, monkeyp
     loaded: list[str] = []
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(site, "getsitepackages", lambda: [str(tmp_path)])
-    monkeypatch.setattr(os, "add_dll_directory", lambda p: registered.append(p) or object())
+    monkeypatch.setattr(
+        os, "add_dll_directory", lambda p: registered.append(p) or object(), raising=False
+    )
     monkeypatch.setattr(ctypes, "CDLL", lambda p: loaded.append(p) or object())
     monkeypatch.setenv("PATH", r"C:\Windows\System32")
     monkeypatch.setattr(speech_module, "_CUDA_DLL_DIRECTORY_HANDLES", [])
