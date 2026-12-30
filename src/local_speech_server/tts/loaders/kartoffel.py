@@ -32,9 +32,9 @@ class KartoffelHandle:
     The acoustic graph maps phonemes + speaker index to mel/f0/uv, the
     vocoder graph maps those to a 24 kHz waveform -- upstream's
     documented ONNX inference path, run on CPU (the model is tiny;
-    ~15x realtime using up to 4 intra-op CPU threads). ``synthesize`` follows the same
-    ``(text, language=..., speaker=...) -> (samples, sample_rate)``
-    protocol as the NeuTTS handle.
+    ~15x realtime using up to 4 intra-op CPU threads). ``synthesize`` follows
+    the ``(text, language=..., speaker=...) -> (samples, sample_rate)``
+    handle protocol consumed by ``Speaker``.
     """
 
     def __init__(

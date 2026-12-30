@@ -7,10 +7,9 @@ Local **EN / DE / RU** speech-to-text (STT) and text-to-speech (TTS) Python libr
 - **STT:** [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper) (with Windows CUDA 12 DLL preload + automatic CPU fallback) and an optional pluggable [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR) ctypes loader.
 - **TTS:**
   - `piper` — fast local ONNX voices (`rhasspy/piper-voices`, EN/DE/RU) + `local-speech-download-voices` CLI.
-  - `neutts-mini` (`--extra neutts-tts`) — Neuphonic NeuTTS Mini 1 (EN/DE CPU + `.wav` reference voice cloning with `.mtv` cache + Hugging Face gated-model auth helper).
   - `kartoffel-nano` (`--extra kartoffel-tts`) — Kartoffel TinyVoca Nano (German-only CPU ONNX).
 - **Speech helpers:** `SentenceSplitter`, markdown stripping, EN/DE/RU language detection, `"new session"` voice-command parser, reply language planner, and rolling WAV store.
-- **Loopback HTTP server (`local-speech-server`):** serves `/healthz`, `/readyz`, `/v1/status`, `/v1/stt/transcribe`, `/v1/tts/synthesize`, `/v1/tts/plan`, `/v1/tts/test`, `/v1/auth/hf`, `/v1/auth/hf/token` plus matching `HttpTranscriber` and `HttpSpeaker` clients.
+- **Loopback HTTP server (`local-speech-server`):** serves `/healthz`, `/readyz`, `/v1/status`, `/v1/stt/transcribe`, `/v1/tts/synthesize`, `/v1/tts/plan`, `/v1/tts/test` plus matching `HttpTranscriber` and `HttpSpeaker` clients.
 
 ## Quick start
 
@@ -18,8 +17,8 @@ Local **EN / DE / RU** speech-to-text (STT) and text-to-speech (TTS) Python libr
 # Install with Piper (default, no extra deps)
 uv tool install git+https://github.com/zubtsov/local-speech-server
 
-# Or include NeuTTS Mini 1 / Kartoffel Nano extras
-uv tool install "local-speech-server[neutts-tts] @ git+https://github.com/zubtsov/local-speech-server"
+# Or include Kartoffel Nano extras
+uv tool install "local-speech-server[kartoffel-tts] @ git+https://github.com/zubtsov/local-speech-server"
 
 # Download default Piper EN/DE/RU voices
 local-speech-download-voices

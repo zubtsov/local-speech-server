@@ -17,7 +17,7 @@ def is_loopback_host(host: str) -> bool:
 
 
 def default_voices_dir() -> Path:
-    """Locate the Piper voices / NeuTTS reference directory.
+    """Locate the Piper voices directory.
 
     Order: ``$LOCAL_SPEECH_VOICES_DIR``, ``$WILHELM_VOICES_DIR``,
     ``./voices``, then ``~/.local-speech-server/voices``.

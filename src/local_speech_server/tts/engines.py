@@ -5,15 +5,13 @@ Each engine has the same per-language "voice" concept handled by
 :class:`local_speech_server.speech.Speaker`:
 
 * Piper -- local ONNX voices from the rhasspy catalogue;
-* NeuTTS Mini 1 (default) -- built-in en/de voices plus cloned references
-  from ``voices/*.wav``, CPU-only, gated model;
 * Kartoffel TinyVoca Nano -- built-in German voices, ONNX CPU.
 
-Two engines deliberately cover only a subset of en/de/ru (NeuTTS Mini:
-en/de; Kartoffel TinyVoca Nano: de). Callers must not offer or feed them
-languages they do not speak; the UI disables those choices, the turn
-loop asks Pi to answer in a supported language, and the speaker skips
-unsupported sentences as text-only.
+Kartoffel TinyVoca Nano deliberately covers only a subset of en/de/ru
+(German only). Callers must not offer or feed it languages it does not
+speak; the UI disables those choices, the turn loop asks Pi to answer
+in a supported language, and the speaker skips unsupported sentences as
+text-only.
 """
 
 from __future__ import annotations
@@ -25,23 +23,12 @@ from local_speech_server.languages import SUPPORTED_LANGUAGES
 from local_speech_server.tts.builtin_voices import (
     KARTOFFEL_HF_MODEL_ID,
     KARTOFFEL_LANGUAGES,
-    NEUTTS_HF_MODEL_ID,
-    NEUTTS_LANGUAGES,
 )
 
 logger = logging.getLogger(__name__)
 
 _ENGINE_ALIASES = {
     "piper": "piper",
-    "neutts": "neutts-mini",
-    "neutts-mini": "neutts-mini",
-    "neutts-mini-1": "neutts-mini",
-    "neuttsmini": "neutts-mini",
-    "neu-tts": "neutts-mini",
-    "neu-tts-mini": "neutts-mini",
-    "neuphonic-neutts": "neutts-mini",
-    "neuphonic/neutts-mini": "neutts-mini",
-    "neuphonic/neutts-mini-1": "neutts-mini",
     "kartoffel": "kartoffel-nano",
     "kartoffel-nano": "kartoffel-nano",
     "kartoffel-tinyvoca": "kartoffel-nano",
@@ -65,9 +52,8 @@ class TtsEngineInfo:
     hf_model_ids: dict[str, str]
     description: str
     #: Of this app's languages (en/de/ru), the ones this engine can
-    #: actually speak. Every engine covers all three except NeuTTS
-    #: Mini 1 (en/de only) and Kartoffel TinyVoca Nano (de only) --
-    #: callers must not offer/feed the others.
+    #: actually speak. Piper covers all three; Kartoffel TinyVoca Nano
+    #: covers German only -- callers must not offer/feed the others.
     languages: tuple[str, ...] = SUPPORTED_LANGUAGES
     #: Top-level Python packages this engine's optional extra provides,
     #: used to warn when switching to an engine whose extra is not synced.
@@ -78,8 +64,6 @@ class TtsEngineInfo:
     switch_note: str = ""
     #: Background warmup scope printed at startup for optional engines.
     warmup_scope: str = ""
-    #: True when the engine's Hugging Face repo requires license acceptance / token.
-    gated: bool = False
 
     @property
     def short_name(self) -> str:
@@ -96,35 +80,6 @@ TTS_ENGINES: tuple[TtsEngineInfo, ...] = (
             "One small ONNX voice per language from the Piper catalogue; "
             "realtime-or-faster on CPU, no extra dependencies."
         ),
-    ),
-    TtsEngineInfo(
-        id="neutts-mini",
-        label=(
-            "NeuTTS Mini 1 (Hugging Face, default) \u2014 "
-            "neuphonic/neutts-mini-1, on-device CPU voices (en/de only, no Russian)"
-        ),
-        hf_model_ids={lang: NEUTTS_HF_MODEL_ID for lang in NEUTTS_LANGUAGES},
-        description=(
-            "Neuphonic's small on-device model (~37M params, ~80 MB, "
-            "24 kHz, CPU only -- no torch/GPU): built-in English/German "
-            "voices and voice cloning from short reference .wav files "
-            "in voices/ (cloned before startup). No Russian: Pi is "
-            "asked to answer in English/German instead. Gated HF model "
-            "(needs the neutts-tts extra, licence acceptance + hf auth "
-            "login); NeuTTS Open License 1.1."
-        ),
-        languages=NEUTTS_LANGUAGES,
-        required_modules=("neutts",),
-        extra_name="neutts-tts",
-        switch_note=(
-            "NeuTTS Mini 1 speaks English/German only \u2014 Pi is "
-            "asked to answer in English/German instead of Russian "
-            "(no Russian in the voice dropdowns)."
-        ),
-        warmup_scope=(
-            "German voices share this model; no Russian (Pi answers in English/German instead)."
-        ),
-        gated=True,
     ),
     TtsEngineInfo(
         id="kartoffel-nano",
@@ -174,7 +129,7 @@ def parse_engine_id(value: str) -> str:
         known = ", ".join(tts_engine_ids())
         raise ValueError(
             f"unknown TTS engine {value!r}; expected one of {known} "
-            "(or a known alias such as neutts or kartoffel)"
+            "(or a known alias such as kartoffel)"
         )
     return engine
 

@@ -45,37 +45,25 @@ def test_plan_reply_language_never_wraps_prompts():
     assert lang == "ru"
     assert notes == []
 
-    # NeuTTS Mini (EN/DE) with Russian input -> keeps prompt clean and reports RU has no voice
-    prompt_ru, lang_ru, notes_ru = plan_reply_language(
-        "Привет мир",
-        detected_lang="ru",
-        voice_choice="auto",
-        speak=True,
-        engine="neutts-mini",
-    )
-    assert prompt_ru == "Привет мир"
-    assert lang_ru == "ru"
-    assert notes_ru and "no RU voice" in notes_ru[0]
-
-    # NeuTTS Mini with German input -> plain prompt, no notes
+    # Kartoffel Nano (DE only) with German input -> plain prompt, no notes
     prompt_de, lang_de, notes_de = plan_reply_language(
         "Hallo Welt, wie geht es dir?",
         detected_lang="de",
         voice_choice="auto",
         speak=True,
-        engine="neutts-mini",
+        engine="kartoffel-nano",
     )
     assert prompt_de == "Hallo Welt, wie geht es dir?"
     assert lang_de == "de"
     assert notes_de == []
 
-    # NeuTTS Mini with unsupported detected language -> keeps prompt clean with note
+    # Kartoffel Nano with unsupported detected language -> keeps prompt clean with note
     prompt_fr, _lang_fr, notes_fr = plan_reply_language(
         "Bonjour le monde",
         detected_lang="fr",
         voice_choice="auto",
         speak=True,
-        engine="neutts-mini",
+        engine="kartoffel-nano",
     )
     assert prompt_fr == "Bonjour le monde"
     assert notes_fr and "'fr'" in notes_fr[0]
@@ -110,7 +98,7 @@ def test_plan_reply_language_never_wraps_prompts():
         detected_lang="ru",
         voice_choice="auto",
         speak=False,
-        engine="neutts-mini",
+        engine="kartoffel-nano",
     )
     assert prompt_muted == "Привет мир"
     assert notes_muted == []

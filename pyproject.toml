@@ -1,7 +1,7 @@
 [project]
 name = "local-speech-server"
 version = "0.1.0"
-description = "Local EN/DE/RU speech-to-text and text-to-speech HTTP server and Python library (faster-whisper, optional TinyASR loader, Piper, NeuTTS Mini 1, Kartoffel Nano)"
+description = "Local EN/DE/RU speech-to-text and text-to-speech HTTP server and Python library (faster-whisper, optional TinyASR loader, Piper, Kartoffel Nano)"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [
@@ -23,16 +23,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-neutts-tts = [
-    "neutts>=2.0",
-]
 kartoffel-tts = [
     "huggingface-hub>=0.24",
     "numpy>=2",
     "onnxruntime>=1.20",
 ]
 all-tts = [
-    "neutts>=2.0",
     "huggingface-hub>=0.24",
     "numpy>=2",
     "onnxruntime>=1.20",

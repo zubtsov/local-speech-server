@@ -1,9 +1,9 @@
 """Tests for the optional Hugging Face TTS engines and TTS wiring.
 
-Covers engine catalogue/aliases/options, WAV writing, NeuTTS Mini and
-Kartoffel TinyVoca Nano through Speaker and AppState, and CLI/config
-parsing. Fake loaders stand in for the optional engines and obey the
-same protocol as the real loaders in local_speech_server.tts.loaders.
+Covers engine catalogue/aliases/options, WAV writing, Kartoffel TinyVoca
+Nano through Speaker, and CLI/config parsing. Fake loaders stand in for
+the optional engines and obey the same protocol as the real loaders in
+local_speech_server.tts.loaders.
 """
 
 import sys
@@ -13,13 +13,11 @@ from pathlib import Path
 import pytest
 from tts_fakes import (
     FakeKartoffelHandle,
-    FakeNeuttsHandle,
     FakeVoice,
 )
 
 from local_speech_server.options import (
     kartoffel_voice_options,
-    neutts_voice_options,
     selected_voice_value,
     spoken_language_options,
     tts_engine_options,
@@ -32,17 +30,10 @@ from local_speech_server.tts import (
     KARTOFFEL_HF_MODEL_ID,
     KARTOFFEL_LANGUAGES,
     KARTOFFEL_VOICES,
-    NEUTTS_DEFAULT_VOICES,
-    NEUTTS_HF_MODEL_ID,
-    NEUTTS_LANGUAGES,
-    NEUTTS_VOICES,
     TTS_ENGINES,
-    NeuttsHandle,
     TtsDependencyMissingError,
-    discover_reference_wavs,
     engine_info,
     load_kartoffel_model,
-    load_neutts_model,
     normalize_engine_id,
     tts_engine_ids,
     write_pcm16_wav,
@@ -59,20 +50,9 @@ FAKE_PI = str(Path(__file__).resolve().parent / "fake_pi.py")
 def test_engine_catalogue_covers_en_de_ru_with_hf_ids():
     assert tts_engine_ids() == [
         "piper",
-        "neutts-mini",
         "kartoffel-nano",
     ]
     assert engine_info("piper").hf_model_ids == {}
-    neutts = engine_info("neutts-mini")
-    assert neutts.languages == ("en", "de") == NEUTTS_LANGUAGES
-    assert set(neutts.hf_model_ids) == {"en", "de"}
-    assert set(neutts.hf_model_ids.values()) == {NEUTTS_HF_MODEL_ID}
-    assert NEUTTS_HF_MODEL_ID == "neuphonic/neutts-mini-1"
-    assert NEUTTS_VOICES == {
-        "en": ("amelia", "oscar"),
-        "de": ("jonas", "lena", "felix"),
-    }
-    assert NEUTTS_DEFAULT_VOICES == {"en": "amelia", "de": "jonas"}
     kartoffel = engine_info("kartoffel-nano")
     assert kartoffel.languages == ("de",) == KARTOFFEL_LANGUAGES
     assert set(kartoffel.hf_model_ids) == {"de"}
@@ -91,107 +71,14 @@ def test_engine_catalogue_covers_en_de_ru_with_hf_ids():
         assert info.label and info.description
 
 
-def test_neutts_handle_normalizes_infer_output():
-    calls = []
-
-    class FakeApi:
-        sample_rate = 24000
-
-        def infer(self, text, speaker=None, language=None):
-            calls.append((text, speaker, language))
-            return [[0.1, -0.2, 0.3]]
-
-    handle = NeuttsHandle(FakeApi())
-    samples, rate = handle.synthesize("Hello.", "en", "amelia")
-    assert calls == [("Hello.", "amelia", "en")]
-    assert samples == [0.1, -0.2, 0.3]
-    assert rate == 24000
-
-
-def test_load_neutts_model_missing_package_hint(monkeypatch):
-    monkeypatch.setitem(sys.modules, "neutts", None)
-    with pytest.raises(TtsDependencyMissingError, match="extra neutts-tts"):
-        load_neutts_model()
-
-
-def test_load_neutts_model_gated_and_native_errors(monkeypatch):
-    import types
-
-    class GatedApi:
-        def __init__(self, **kwargs):
-            raise PermissionError("gated repo requires accepted licence")
-
-    module = types.ModuleType("neutts")
-    module.NeuTTSMini = GatedApi
-    monkeypatch.setitem(sys.modules, "neutts", module)
-    with pytest.raises(TtsDependencyMissingError, match="hf auth login") as caught:
-        load_neutts_model()
-    assert "gated" in str(caught.value)
-
-    class BrokenNativeApi:
-        def __init__(self, **kwargs):
-            raise ImportError("native shared library unavailable")
-
-    module.NeuTTSMini = BrokenNativeApi
-    with pytest.raises(TtsDependencyMissingError, match="native engine") as caught:
-        load_neutts_model()
-    assert "C++20" in str(caught.value)
-
-    class BrokenNativeOsErrorApi:
-        def __init__(self, **kwargs):
-            raise OSError("DLL load failed while importing native engine")
-
-    module.NeuTTSMini = BrokenNativeOsErrorApi
-    with pytest.raises(TtsDependencyMissingError, match="native engine") as caught:
-        load_neutts_model()
-    assert "C++20" in str(caught.value)
-
-
-def test_load_neutts_model_disables_telemetry(monkeypatch):
-    import types
-
-    seen = {}
-
-    class FakeApi:
-        def __init__(self, **kwargs):
-            seen.update(kwargs)
-
-        def infer(self, text, speaker=None, language=None):
-            return [0.0] * 24
-
-    module = types.ModuleType("neutts")
-    module.NeuTTSMini = FakeApi
-    monkeypatch.setitem(sys.modules, "neutts", module)
-    handle = load_neutts_model()
-    assert isinstance(handle, NeuttsHandle)
-    assert seen == {"telemetry": False}
-
-
-def test_neutts_speaker_validates_wrong_language_and_unknown_voice(tmp_path):
-    speaker = Speaker(
-        tmp_path,
-        engine="neutts-mini",
-        neutts_loader=lambda: FakeNeuttsHandle(),
-    )
-    with pytest.raises(ValueError, match="cannot be selected for EN sentences under NeuTTS Mini"):
-        speaker.set_voice("en", "jonas")
-    with pytest.raises(ValueError, match="unknown NeuTTS Mini voice"):
-        speaker.set_voice("en", "nope")
-    assert speaker.set_voice("en", "oscar") == "oscar"
-    with pytest.raises(ValueError, match="cannot speak EN sentences under NeuTTS Mini"):
-        speaker.synthesize("Hello.", "en", tmp_path / "out.wav", voice="jonas")
-
-
 def test_reset_voice_language_isolation_across_engines(tmp_path):
     speaker = Speaker(tmp_path, engine="piper", voice_loader=lambda path: FakeVoice())
     speaker.set_voice("en", "en_US-amy-medium")
     speaker.set_voice("de", "de_DE-ramona-low")
-    speaker.set_engine("neutts-mini")
-    speaker.set_voice("en", "oscar")
-    speaker.set_voice("de", "lena")
+    speaker.set_engine("kartoffel-nano")
+    speaker.set_voice("de", "f01")
     speaker.reset_voice("en")
-    assert speaker.selected_filename("en") == "amelia"
-    assert speaker.selected_filename("de") == "lena"
+    assert speaker.selected_filename("de") == "f01"
     speaker.set_engine("piper")
     assert speaker.selected_filename("en") == "en_US-lessac-medium.onnx"
     assert speaker.selected_filename("de") == "de_DE-ramona-low.onnx"
@@ -201,38 +88,13 @@ def test_speaker_reset_voice_clears_every_engine_selection(tmp_path):
     speaker = Speaker(tmp_path, engine="piper", voice_loader=lambda path: FakeVoice())
     speaker.set_voice("en", "en_US-amy-medium")
     speaker.set_voice("de", "de_DE-ramona-low")
-    speaker.set_engine("neutts-mini")
-    speaker.set_voice("en", "oscar")
-    speaker.set_voice("de", "lena")
     speaker.set_engine("kartoffel-nano")
     speaker.set_voice("de", "f01")
     speaker.reset_voice()
     assert speaker.selected_filename("de") == "m10"
-    speaker.set_engine("neutts-mini")
-    assert speaker.selected_filename("en") == "amelia"
-    speaker.set_engine("kartoffel-nano")
-    assert speaker.selected_filename("de") == "m10"
     speaker.set_engine("piper")
     assert speaker.selected_filename("en") == "en_US-lessac-medium.onnx"
     assert speaker.selected_filename("de") == "de_DE-thorsten-medium.onnx"
-
-
-def test_neutts_speaker_rejects_russian_before_loading(tmp_path):
-    loaded = []
-
-    def loader():
-        loaded.append(True)
-        raise AssertionError("must not load for unsupported language")
-
-    speaker = Speaker(tmp_path, engine="neutts-mini", neutts_loader=loader)
-    assert speaker.selected_filename("ru") == ""
-    with pytest.raises(VoiceMissingError, match="no RU voice"):
-        speaker.ensure_loaded("ru")
-    with pytest.raises(VoiceMissingError, match="no RU voice"):
-        speaker.synthesize("Привет.", "ru", tmp_path / "o.wav")
-    with pytest.raises(ValueError, match="no RU voice"):
-        speaker.set_voice("ru", "amelia")
-    assert loaded == []
 
 
 def test_remove_injected_kartoffel_imports_cleans_path_and_modules(tmp_path, monkeypatch):
@@ -256,9 +118,6 @@ def test_remove_injected_kartoffel_imports_cleans_path_and_modules(tmp_path, mon
 
 
 def test_engine_aliases_and_fallback():
-    assert normalize_engine_id("neutts") == "neutts-mini"
-    assert normalize_engine_id("NeuTTS-Mini") == "neutts-mini"
-    assert normalize_engine_id("neuphonic/neutts-mini-1") == "neutts-mini"
     assert normalize_engine_id("kartoffel") == "kartoffel-nano"
     assert normalize_engine_id("Kartoffel-TinyVoca-Nano") == "kartoffel-nano"
     assert normalize_engine_id("tinyvoca") == "kartoffel-nano"
@@ -266,8 +125,11 @@ def test_engine_aliases_and_fallback():
     assert normalize_engine_id("SebastianBodza/Kartoffel-TinyVoca-Nano") == "kartoffel-nano"
     assert normalize_engine_id("nonsense") == "piper"
     assert normalize_engine_id(None) == "piper"
-    assert engine_info("neutts").id == "neutts-mini"
+    assert engine_info("kartoffel").id == "kartoffel-nano"
     # Removed engines are no longer recognized and fall back to Piper.
+    assert normalize_engine_id("neutts") == "piper"
+    assert normalize_engine_id("neutts-mini") == "piper"
+    assert normalize_engine_id("neuphonic/neutts-mini-1") == "piper"
     assert normalize_engine_id("mms") == "piper"
     assert normalize_engine_id("Chatterbox-TTS") == "piper"
 
@@ -276,7 +138,6 @@ def test_tts_engine_options_list_all_engines():
     values = [value for _label, value in tts_engine_options()]
     assert values == [
         "piper",
-        "neutts-mini",
         "kartoffel-nano",
     ]
 
@@ -320,13 +181,13 @@ def test_write_pcm16_wav_rejects_non_finite_atomically(tmp_path, bad):
 
 
 # ---------------------------------------------------------------------------
-# Pinned engine dispatch, reference files and engine switching
+# Pinned engine dispatch and engine switching
 # ---------------------------------------------------------------------------
 
 
 def test_speaker_pinned_engine_ensure_loaded_and_synthesize(tmp_path):
     piper_loaded = []
-    neutts_loaded = []
+    kartoffel_loaded = []
 
     class Chunk:
         sample_rate = 22050
@@ -342,98 +203,35 @@ def test_speaker_pinned_engine_ensure_loaded_and_synthesize(tmp_path):
         piper_loaded.append(path.name)
         return PiperVoice()
 
-    neutts = FakeNeuttsHandle()
+    kartoffel = FakeKartoffelHandle()
 
-    def load_neutts():
-        neutts_loaded.append(True)
-        return neutts
+    def load_kartoffel():
+        kartoffel_loaded.append(True)
+        return kartoffel
 
     speaker = Speaker(
         tmp_path,
         engine="piper",
         voice_loader=load_voice,
-        neutts_loader=load_neutts,
+        kartoffel_loader=load_kartoffel,
     )
-    speaker.ensure_loaded("en", engine="neutts-mini")
-    assert neutts_loaded == [True]
+    speaker.ensure_loaded("de", engine="kartoffel-nano")
+    assert kartoffel_loaded == [True]
     assert piper_loaded == []
     speaker.ensure_loaded("en", engine="piper")
     assert piper_loaded == ["en_US-lessac-medium.onnx"]
 
-    out = tmp_path / "neutts.wav"
-    assert speaker.synthesize("Hello.", "en", out, engine="neutts-mini") == pytest.approx(0.1)
-    assert neutts.calls == [("Hello.", "en", "amelia")]
+    out = tmp_path / "kartoffel.wav"
+    assert speaker.synthesize("Hallo.", "de", out, engine="kartoffel-nano") == pytest.approx(1.0)
+    assert kartoffel.calls == [("Hallo.", "de", "m10")]
     assert piper_loaded == ["en_US-lessac-medium.onnx"]
     assert speaker.synthesize("Hi.", "en", out, engine="piper") == pytest.approx(0.5)
 
 
-def test_reference_discovery_and_resolve(tmp_path):
-    from local_speech_server.tts.references import resolve_reference_file
-
-    assert discover_reference_wavs(tmp_path) == []
-    missing = tmp_path / "missing"
-    assert discover_reference_wavs(missing) == []
-    assert resolve_reference_file(missing, "ref_de.wav") == missing / "ref_de.wav"
-    (tmp_path / "clara.wav").write_bytes(b"x" * 2048)
-    (tmp_path / "ref_ru.wav").write_bytes(b"x" * 2048)
-    assert [p.name for p in discover_reference_wavs(tmp_path)] == [
-        "clara.wav",
-        "ref_ru.wav",
-    ]
-    (tmp_path / "CLIP.WAV").write_bytes(b"x" * 2048)
-    assert "CLIP.WAV" in [p.name for p in discover_reference_wavs(tmp_path)]
-
-
-def test_resolve_reference_file_prefers_valid_case_match_on_case_sensitive_fs():
-    from types import SimpleNamespace
-
-    from local_speech_server.tts.references import resolve_reference_file
-
-    class FakeFile:
-        def __init__(self, name, size):
-            self.name = name
-            self.size = size
-
-        def is_file(self):
-            return True
-
-        def stat(self):
-            return SimpleNamespace(st_size=self.size)
-
-    class FakeDir:
-        def __init__(self, files):
-            self.files = files
-
-        def iterdir(self):
-            return iter(self.files)
-
-        def __truediv__(self, name):
-            return next((f for f in self.files if f.name == name), FakeFile(name, 0))
-
-    stub = FakeFile("ref_de.wav", 10)
-    valid = FakeFile("REF_DE.WAV", 5000)
-    fake_dir = FakeDir([stub, valid])
-    # Exact-case lowercase stub must not shadow the valid uppercase clip.
-    assert resolve_reference_file(fake_dir, "ref_de.wav") is valid
-    # Both valid: exact-case match wins over the differently-cased one.
-    upper_valid = FakeFile("REF_EN.WAV", 5000)
-    lower_valid = FakeFile("ref_en.wav", 5000)
-    exact_dir = FakeDir([upper_valid, lower_valid])
-    assert resolve_reference_file(exact_dir, "ref_en.wav") is lower_valid
-    sorted_dir = FakeDir([FakeFile("Ref_DE.WAV", 5000), FakeFile("REF_DE.WAV", 5000)])
-    assert resolve_reference_file(sorted_dir, "ref_de.wav").name == "REF_DE.WAV"
-    reversed_dir = FakeDir([FakeFile("REF_DE.WAV", 5000), FakeFile("Ref_DE.WAV", 5000)])
-    assert resolve_reference_file(reversed_dir, "ref_de.wav").name == "REF_DE.WAV"
-
-
 def test_speaker_engine_switching_keeps_piper_defaults():
     speaker = Speaker(Path("/x"), engine="piper")
-    assert speaker.set_engine("neutts-mini") is True
-    assert speaker.set_engine("neutts-mini") is False
-    assert speaker.selected_filename("en") == "amelia"
-    assert speaker.selected_filename("de") == "jonas"
-    assert speaker.selected_filename("ru") == ""  # no Russian voice exists
     assert speaker.set_engine("Kartoffel-TinyVoca-Nano") is True
+    assert speaker.set_engine("kartoffel-nano") is False
     assert speaker.selected_filename("de") == "m10"
     assert speaker.selected_filename("en") == ""  # German only: no EN voice
     assert speaker.selected_filename("ru") == ""  # German only: no RU voice
@@ -465,23 +263,6 @@ def test_ui_voice_dropdown_specs_and_values_cover_all_engines(tmp_path):
     assert spec["label"] == "English voice (Piper model)"
     # A wrong-language current value is ignored rather than displayed.
     assert voice_dropdown_spec(piper, "en", "ru_RU-irina-medium")["value"] == "en_US-lessac-medium"
-
-    neutts = Speaker(tmp_path, engine="neutts-mini")
-    assert selected_voice_value(neutts, "en") == "amelia"
-    assert neutts_voice_options("en") == [
-        ("amelia (built-in default)", "amelia"),
-        ("oscar (built-in)", "oscar"),
-    ]
-    assert neutts_voice_options("de")[0] == ("jonas (built-in default)", "jonas")
-    assert neutts_voice_options("ru")[0][1] == ""
-    en_spec = voice_dropdown_spec(neutts, "en", "oscar")
-    assert en_spec["interactive"] is True and en_spec["value"] == "oscar"
-    stale = voice_dropdown_spec(neutts, "en", "not-a-voice")
-    assert stale["value"] == "amelia"  # invalid current -> default
-    ru_spec = voice_dropdown_spec(neutts, "ru")
-    assert ru_spec["interactive"] is False and ru_spec["value"] == ""
-    assert "NeuTTS Mini 1" in ru_spec["label"]
-    assert "not supported by NeuTTS Mini 1" in ru_spec["choices"][0][0]
 
     kartoffel = Speaker(tmp_path, engine="kartoffel-nano")
     assert selected_voice_value(kartoffel, "de") == "m10"
@@ -947,10 +728,11 @@ def test_kartoffel_voice_options_and_spoken_languages():
         ("Auto-detect (de)", "auto"),
         ("Deutsch", "de"),
     ]
-    assert spoken_language_options("neutts-mini") == [
-        ("Auto-detect (en/de)", "auto"),
+    assert spoken_language_options("piper") == [
+        ("Auto-detect (en/de/ru)", "auto"),
         ("English", "en"),
         ("Deutsch", "de"),
+        ("Русский", "ru"),
     ]
 
 
@@ -961,11 +743,13 @@ def test_kartoffel_voice_options_and_spoken_languages():
 
 def test_tts_engine_cli_and_env(monkeypatch):
     parser = build_parser()
-    assert parser.parse_args(["--tts-engine", "neutts-mini"]).tts_engine == "neutts-mini"
     assert parser.parse_args(["--tts-engine", "piper"]).tts_engine == "piper"
     assert parser.parse_args(["--tts-engine", "kartoffel-nano"]).tts_engine == "kartoffel-nano"
-    assert parser.parse_args(["--tts-engine", "neutts"]).tts_engine == "neutts-mini"
     assert parser.parse_args(["--tts-engine", "kartoffel"]).tts_engine == "kartoffel-nano"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--tts-engine", "neutts-mini"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--tts-engine", "neutts"])
     with pytest.raises(SystemExit):
         parser.parse_args(["--tts-engine", "not-an-engine"])
     with pytest.raises(SystemExit):

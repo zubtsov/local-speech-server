@@ -1,8 +1,8 @@
-"""Standalone local Speech Server (STT + TTS + HF gated-model auth over loopback HTTP).
+"""Standalone local Speech Server (STT + TTS over loopback HTTP).
 
 Holds one STT model (faster-whisper / optional external TinyASR) and one TTS
-engine pool (Piper / NeuTTS Mini 1 / Kartoffel TinyVoca Nano) in memory and
-serves multiple clients over loopback HTTP.
+engine pool (Piper / Kartoffel TinyVoca Nano) in memory and serves multiple
+clients over loopback HTTP.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ from typing import Any
 import anyio
 
 from local_speech_server.dialogue import parse_new_session_command, plan_reply_language
-from local_speech_server.hf_auth import HfModelAccessManager
 from local_speech_server.languages import normalize_language
 from local_speech_server.paths import default_voices_dir, is_loopback_host
 from local_speech_server.speech.speaker import Speaker, VoiceMissingError
@@ -53,9 +52,8 @@ def build_speech_app(
     voices_dir: Path | None = None,
     transcriber: Any | None = None,
     speaker: Any | None = None,
-    hf_auth: HfModelAccessManager | None = None,
 ) -> Any:
-    """Create the Starlette ASGI app serving local STT, TTS, and HF auth endpoints."""
+    """Create the Starlette ASGI app serving local STT and TTS endpoints."""
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse, Response
@@ -72,7 +70,6 @@ def build_speech_app(
         engine=normalize_engine_id(tts_engine),
         transcriber=stt,
     )
-    hf = hf_auth or HfModelAccessManager()
     stt_lock = threading.Lock()
     tts_lock = threading.Lock()
     started = time.monotonic()
@@ -351,50 +348,6 @@ def build_speech_app(
 
         return _wav_response(wav_bytes, duration=duration, lang=lang, engine=engine)
 
-    async def hf_auth_status(_request: Request) -> Response:
-        statuses = await anyio.to_thread.run_sync(hf.check_all)
-        return JSONResponse(
-            {
-                "ready": all(s.status == "ready" for s in statuses),
-                "html": hf.format_status_html(statuses),
-                "models": [
-                    {
-                        "repo_id": s.repo_id,
-                        "label": s.label,
-                        "status": s.status,
-                        "message": s.message,
-                        "terms_url": s.terms_url,
-                    }
-                    for s in statuses
-                ],
-            }
-        )
-
-    async def hf_auth_token(request: Request) -> Response:
-        try:
-            payload = await request.json()
-        except Exception:
-            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
-        if not isinstance(payload, dict):
-            return JSONResponse({"error": "Expected JSON object"}, status_code=400)
-        token = str(payload.get("token") or "")
-        try:
-            statuses = await anyio.to_thread.run_sync(hf.save_token_and_verify, token)
-        except Exception as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
-        all_ready = all(s.status == "ready" for s in statuses)
-        return JSONResponse(
-            {
-                "ready": all_ready,
-                "html": hf.format_status_html(statuses),
-                "message": (
-                    "Hugging Face access verified!"
-                    if all_ready
-                    else (statuses[0].message if statuses else "Token saved.")
-                ),
-            }
-        )
-
     return Starlette(
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
@@ -404,8 +357,6 @@ def build_speech_app(
             Route("/v1/tts/synthesize", synthesize, methods=["POST"]),
             Route("/v1/tts/plan", tts_plan, methods=["POST"]),
             Route("/v1/tts/test", tts_test, methods=["POST"]),
-            Route("/v1/auth/hf", hf_auth_status, methods=["GET"]),
-            Route("/v1/auth/hf/token", hf_auth_token, methods=["POST"]),
         ]
     )
 
@@ -477,7 +428,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--voices-dir",
         type=Path,
         default=None,
-        help="Directory for Piper .onnx voices and NeuTTS .wav cloning references",
+        help="Directory for Piper .onnx voices",
     )
     return parser
 

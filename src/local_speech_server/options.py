@@ -16,13 +16,9 @@ from local_speech_server.tts import (
     KARTOFFEL_DEFAULT_VOICES,
     KARTOFFEL_VOICE_KINDS,
     KARTOFFEL_VOICES,
-    NEUTTS_DEFAULT_VOICES,
-    NEUTTS_VOICES,
     TTS_ENGINES,
-    discover_reference_wavs,
     engine_languages,
     normalize_engine_id,
-    reference_language_from_filename,
 )
 from local_speech_server.voices import (
     default_voice_stem,
@@ -129,39 +125,6 @@ def spoken_language_options(engine: str | None = None) -> list[tuple[str, str]]:
     ]
 
 
-def neutts_voice_options(language: str, voices_dir: Path | None = None) -> list[tuple[str, str]]:
-    """(label, value) options for one language's NeuTTS Mini dropdown.
-
-    Built-in speaker names of that language (catalogue/default first), plus
-    any valid ``.wav`` voice references found in ``voices_dir`` (cloned by
-    NeuTTS before startup). A language NeuTTS Mini does not speak (ru) gets
-    a single disabled placeholder with an empty value -- the matching UI
-    dropdown is rendered non-interactive, and an empty pick applies no
-    voice.
-    """
-    lang = normalize_language(language)
-    if lang not in NEUTTS_VOICES:
-        return [
-            (
-                f"{lang.upper()} \u2014 not supported by NeuTTS Mini 1 "
-                "(en/de only); Pi answers in English/German instead",
-                "",
-            )
-        ]
-    default = NEUTTS_DEFAULT_VOICES[lang]
-    options = [
-        (f"{voice} (built-in default)" if voice == default else f"{voice} (built-in)", voice)
-        for voice in NEUTTS_VOICES[lang]
-    ]
-    if voices_dir is not None:
-        options.extend(
-            (f"{path.name} (cloned .wav reference)", path.name)
-            for path in discover_reference_wavs(voices_dir)
-            if reference_language_from_filename(path) in (None, lang)
-        )
-    return options
-
-
 def kartoffel_voice_options(language: str) -> list[tuple[str, str]]:
     """(label, value) options for one language's Kartoffel TinyVoca Nano dropdown.
 
@@ -205,7 +168,6 @@ def _match_choice(selected: str, values: list[str]) -> str:
 
 
 _BUILTIN_DROPDOWN_UI = {
-    "neutts-mini": ("en/de only", "English/German", neutts_voice_options),
     "kartoffel-nano": ("German only", "German", lambda lang, _dir: kartoffel_voice_options(lang)),
 }
 
@@ -242,13 +204,11 @@ def _builtin_dropdown_spec(
     if selected not in values:
         default = bank.defaults[lang]
         selected = default if default in values else (values[0] if values else "")
-    references = engine == "neutts-mini" and any(value.lower().endswith(".wav") for value in values)
-    label_tail = "built-in / cloned .wav reference" if references else "built-in"
     return {
         "choices": options,
         "value": selected,
         "interactive": True,
-        "label": f"{name} voice ({product} {label_tail})",
+        "label": f"{name} voice ({product} built-in)",
     }
 
 

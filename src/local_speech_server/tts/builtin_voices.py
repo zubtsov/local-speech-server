@@ -1,7 +1,7 @@
-"""Built-in voice catalogues for NeuTTS Mini and Kartoffel TinyVoca Nano.
+"""Built-in voice catalogue for Kartoffel TinyVoca Nano.
 
-These engines ship their speakers inside the model snapshot rather than
-as files in ``voices/``. The catalogues here drive validation, errors and
+This engine ships its speakers inside the model snapshot rather than
+as files in ``voices/``. The catalogue here drives validation, errors and
 the UI voice dropdowns.
 """
 
@@ -11,38 +11,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-
-# ---------------------------------------------------------------------------
-# NeuTTS Mini 1 (en/de only)
-# ---------------------------------------------------------------------------
-
-NEUTTS_HF_MODEL_ID = "neuphonic/neutts-mini-1"
-NEUTTS_LANGUAGES: tuple[str, ...] = ("en", "de")
-NEUTTS_VOICES: dict[str, tuple[str, ...]] = {
-    "en": ("amelia", "oscar"),
-    "de": ("jonas", "lena", "felix"),
-}
-NEUTTS_DEFAULT_VOICES: dict[str, str] = {lang: voices[0] for lang, voices in NEUTTS_VOICES.items()}
-NEUTTS_SAMPLE_RATE = 24000
-
-
-def normalize_neutts_voice_name(voice: str | Path) -> str:
-    """Built-in NeuTTS Mini speaker name for a name/stem/path.
-
-    ``amelia.mtv`` (the packaged voice file) normalizes to ``amelia``.
-    ``.wav`` cloning references are handled separately by Speaker from
-    ``voices_dir`` (they are not built-in speaker names).
-    """
-    name = Path(str(voice)).name.strip()
-    if name.lower().endswith(".wav"):
-        known = ", ".join(sorted(v for vs in NEUTTS_VOICES.values() for v in vs))
-        raise ValueError(
-            f"{name!r} is a .wav cloning reference, not a built-in NeuTTS Mini 1 speaker ({known})"
-        )
-    if name.lower().endswith(".mtv"):
-        name = name[: -len(".mtv")]
-    return name.lower()
-
 
 # ---------------------------------------------------------------------------
 # Kartoffel TinyVoca Nano (German only)
@@ -128,14 +96,6 @@ class BuiltinVoiceBank:
         return self.voice_languages.get(name)
 
 
-NEUTTS_BANK = BuiltinVoiceBank(
-    engine_id="neutts-mini",
-    product_name="NeuTTS Mini 1",
-    languages=NEUTTS_LANGUAGES,
-    voices=NEUTTS_VOICES,
-    defaults=NEUTTS_DEFAULT_VOICES,
-    normalize=normalize_neutts_voice_name,
-)
 KARTOFFEL_BANK = BuiltinVoiceBank(
     engine_id="kartoffel-nano",
     product_name="Kartoffel TinyVoca Nano",
@@ -145,6 +105,5 @@ KARTOFFEL_BANK = BuiltinVoiceBank(
     normalize=normalize_kartoffel_voice_name,
 )
 BUILTIN_VOICE_BANKS: dict[str, BuiltinVoiceBank] = {
-    NEUTTS_BANK.engine_id: NEUTTS_BANK,
     KARTOFFEL_BANK.engine_id: KARTOFFEL_BANK,
 }

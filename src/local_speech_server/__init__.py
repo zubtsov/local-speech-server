@@ -3,7 +3,6 @@
 __version__ = "0.1.0"
 
 from local_speech_server.dialogue import parse_new_session_command, plan_reply_language
-from local_speech_server.hf_auth import GatedModelSpec, HfAccessStatus, HfModelAccessManager
 from local_speech_server.languages import SUPPORTED_LANGUAGES, normalize_language
 from local_speech_server.speech import (
     SentenceSplitter,
@@ -19,9 +18,6 @@ from local_speech_server.speech.server import build_speech_app, serve_speech_ser
 
 __all__ = [
     "__version__",
-    "GatedModelSpec",
-    "HfAccessStatus",
-    "HfModelAccessManager",
     "HttpSpeaker",
     "HttpTranscriber",
     "SUPPORTED_LANGUAGES",

@@ -93,7 +93,7 @@ class HttpSpeaker:
         endpoint: str,
         voices_dir: Path,
         *,
-        engine: str = "neutts-mini",
+        engine: str = "piper",
     ) -> None:
         self.endpoint = endpoint.rstrip("/")
         self.voices_dir = Path(voices_dir)
