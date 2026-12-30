@@ -11,7 +11,7 @@ _LFS_POINTER_PREFIX = b"version https://git-lfs.github.com"
 #: downloader path and file name are derived from :data:`VOICE_CATALOGUE`
 #: below so the default cannot drift from the catalogue entry.
 _DEFAULT_VOICE_STEMS: dict[str, str] = {
-    "en": "en_US-lessac-medium",
+    "en": "en_GB-jarvis-high",
     "de": "de_DE-thorsten-medium",
     "ru": "ru_RU-irina-medium",
 }
@@ -21,6 +21,7 @@ _DEFAULT_VOICE_STEMS: dict[str, str] = {
 #: voice per language is the first entry for that language. Paths follow
 #: the catalogue layout ``<lang>/<locale>/<speaker>/<quality>``.
 VOICE_CATALOGUE: dict[str, tuple[str, str]] = {
+    "en_GB-jarvis-high": ("https://huggingface.co/vishalrao8/piper-jarvis-high/resolve/main", "en"),
     "en_US-lessac-medium": ("en/en_US/lessac/medium", "en"),
     "en_US-lessac-low": ("en/en_US/lessac/low", "en"),
     "en_US-amy-medium": ("en/en_US/amy/medium", "en"),
@@ -31,7 +32,6 @@ VOICE_CATALOGUE: dict[str, tuple[str, str]] = {
     "en_GB-alan-medium": ("en/en_GB/alan/medium", "en"),
     "en_GB-alan-low": ("en/en_GB/alan/low", "en"),
     "en_GB-alba-medium": ("en/en_GB/alba/medium", "en"),
-    "en_GB-jarvis-high": ("https://huggingface.co/vishalrao8/piper-jarvis-high/resolve/main", "en"),
     "de_DE-thorsten-medium": ("de/de_DE/thorsten/medium", "de"),
     "de_DE-thorsten-low": ("de/de_DE/thorsten/low", "de"),
     "de_DE-thorsten-high": ("de/de_DE/thorsten/high", "de"),
@@ -82,7 +82,7 @@ def voice_language(voice: str | Path) -> str | None:
 
 
 def default_voice_stem(language: str) -> str:
-    """Stem of the default voice for a language (``en`` -> ``en_US-lessac-medium``)."""
+    """Stem of the default voice for a language (``en`` -> ``en_GB-jarvis-high``)."""
     return voice_stem(voice_filename(language))
 
 

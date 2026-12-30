@@ -412,7 +412,7 @@ def test_discover_voices_and_downloaded_state(tmp_path):
     partial.write_bytes(b"x" * 2048)  # no .onnx.json yet
     found = [p.name for p in voices.discover_voice_files(tmp_path)]
     assert found == sorted([model.name, partial.name])
-    assert voices.voice_is_downloaded(tmp_path, "en_US-lessac-medium")
+    assert voices.voice_is_downloaded(tmp_path, "en_GB-jarvis-high")
     assert not voices.voice_is_downloaded(tmp_path, "en_US-amy-medium")
     assert not voices.voice_is_downloaded(tmp_path, "de_DE-thorsten-medium")
 
@@ -483,7 +483,8 @@ def test_download_jarvis_voice_uses_huggingface_repo_url(tmp_path, monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", recording)
     assert voices.voice_language("en_GB-jarvis-high") == "en"
-    assert "en_GB-jarvis-high" in voices.known_voices("en")
+    assert voices.default_voice_stem("en") == "en_GB-jarvis-high"
+    assert voices.known_voices("en")[0] == "en_GB-jarvis-high"
     path = voices.download_voice(tmp_path, "en_GB-jarvis-high")
     assert path == tmp_path / "en_GB-jarvis-high.onnx"
     assert path.read_bytes() == b"m" * 2048
@@ -504,7 +505,7 @@ def test_cli_downloads_named_voice_only(tmp_path, monkeypatch):
     assert (tmp_path / "ru_RU-dmitri-medium.onnx").is_file()
     assert (tmp_path / "ru_RU-dmitri-medium.onnx.json").is_file()
     # The other default voices were not fetched.
-    assert not (tmp_path / "en_US-lessac-medium.onnx").exists()
+    assert not (tmp_path / "en_GB-jarvis-high.onnx").exists()
 
 
 def test_cli_failure_exits_with_command_error(tmp_path, monkeypatch, capsys):

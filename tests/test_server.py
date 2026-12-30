@@ -160,8 +160,10 @@ def test_http_speaker_downloaded_voices_drive_options(monkeypatch, tmp_path):
         lambda url, timeout=0: io.BytesIO(json.dumps(payload).encode("utf-8")),
     )
     speaker = HttpSpeaker("http://127.0.0.1:7900", tmp_path, engine="piper")
+    assert speaker.selected_filename("en") == "en_GB-jarvis-high.onnx"
     assert speaker.downloaded_voices() == {"en_gb-jarvis-high"}
     spec = voice_dropdown_spec(speaker, "en")
+    assert spec["value"] == "en_GB-jarvis-high"
     labels = dict((val, lbl) for lbl, val in spec["choices"])
     assert labels["en_GB-jarvis-high"] == "en_GB-jarvis-high (downloaded)"
     assert labels["en_US-lessac-medium"] == "en_US-lessac-medium (downloads on first use)"

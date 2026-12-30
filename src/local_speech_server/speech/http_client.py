@@ -17,7 +17,9 @@ from typing import Any
 from local_speech_server.core.atomic_io import atomic_write_bytes
 from local_speech_server.languages import normalize_language
 from local_speech_server.speech.whisper import Transcription
+from local_speech_server.tts.builtin_voices import BUILTIN_VOICE_BANKS
 from local_speech_server.tts.engines import normalize_engine_id
+from local_speech_server.voices import voice_filename
 
 
 def _post_json(
@@ -99,6 +101,9 @@ class HttpSpeaker:
         self.voices_dir = Path(voices_dir)
         self.engine = normalize_engine_id(engine)
         self._voices: dict[str, str] = {}
+        self._builtin_voices: dict[str, dict[str, str]] = {
+            engine_id: {} for engine_id in BUILTIN_VOICE_BANKS
+        }
         self._readyz_cache: tuple[float, dict[str, Any]] | None = None
 
     def _fetch_readyz_tts(self) -> dict[str, Any]:
@@ -156,12 +161,22 @@ class HttpSpeaker:
 
     def selected_filename(self, language: str, engine: str | None = None) -> str:
         lang = normalize_language(language)
-        return self._voices.get(lang, "")
+        active_engine = normalize_engine_id(engine if engine is not None else self.engine)
+        bank = BUILTIN_VOICE_BANKS.get(active_engine)
+        if bank is not None:
+            if lang not in bank.languages:
+                return ""
+            return self._builtin_voices[bank.engine_id].get(lang) or bank.defaults[lang]
+        return self._voices.get(lang) or voice_filename(lang)
 
     def set_voice(self, language: str, voice: str | Path) -> str:
         lang = normalize_language(language)
         val = str(voice).strip()
-        self._voices[lang] = val
+        bank = BUILTIN_VOICE_BANKS.get(self.engine)
+        if bank is not None:
+            self._builtin_voices[bank.engine_id][lang] = val
+        else:
+            self._voices[lang] = val
         return val
 
     def ensure_loaded(self, language: str, *, engine: str | None = None) -> None:
@@ -177,13 +192,18 @@ class HttpSpeaker:
     ) -> float:
         lang = normalize_language(language)
         active_engine = normalize_engine_id(engine or self.engine)
+        bank = BUILTIN_VOICE_BANKS.get(active_engine)
+        if bank is not None:
+            selected_voice = self._builtin_voices[bank.engine_id].get(lang) or None
+        else:
+            selected_voice = self._voices.get(lang) or None
         raw, headers = _post_json(
             f"{self.endpoint}/v1/tts/synthesize",
             {
                 "text": text,
                 "language": lang,
                 "engine": active_engine,
-                "voice": self._voices.get(lang) or None,
+                "voice": selected_voice,
             },
         )
         atomic_write_bytes(out_path, raw)

@@ -80,7 +80,7 @@ def test_reset_voice_language_isolation_across_engines(tmp_path):
     speaker.reset_voice("en")
     assert speaker.selected_filename("de") == "f01"
     speaker.set_engine("piper")
-    assert speaker.selected_filename("en") == "en_US-lessac-medium.onnx"
+    assert speaker.selected_filename("en") == "en_GB-jarvis-high.onnx"
     assert speaker.selected_filename("de") == "de_DE-ramona-low.onnx"
 
 
@@ -93,7 +93,7 @@ def test_speaker_reset_voice_clears_every_engine_selection(tmp_path):
     speaker.reset_voice()
     assert speaker.selected_filename("de") == "m10"
     speaker.set_engine("piper")
-    assert speaker.selected_filename("en") == "en_US-lessac-medium.onnx"
+    assert speaker.selected_filename("en") == "en_GB-jarvis-high.onnx"
     assert speaker.selected_filename("de") == "de_DE-thorsten-medium.onnx"
 
 
@@ -219,12 +219,12 @@ def test_speaker_pinned_engine_ensure_loaded_and_synthesize(tmp_path):
     assert kartoffel_loaded == [True]
     assert piper_loaded == []
     speaker.ensure_loaded("en", engine="piper")
-    assert piper_loaded == ["en_US-lessac-medium.onnx"]
+    assert piper_loaded == ["en_GB-jarvis-high.onnx"]
 
     out = tmp_path / "kartoffel.wav"
     assert speaker.synthesize("Hallo.", "de", out, engine="kartoffel-nano") == pytest.approx(1.0)
     assert kartoffel.calls == [("Hallo.", "de", "m10")]
-    assert piper_loaded == ["en_US-lessac-medium.onnx"]
+    assert piper_loaded == ["en_GB-jarvis-high.onnx"]
     assert speaker.synthesize("Hi.", "en", out, engine="piper") == pytest.approx(0.5)
 
 
@@ -236,7 +236,7 @@ def test_speaker_engine_switching_keeps_piper_defaults():
     assert speaker.selected_filename("en") == ""  # German only: no EN voice
     assert speaker.selected_filename("ru") == ""  # German only: no RU voice
     assert speaker.set_engine("piper") is True
-    assert speaker.selected_filename("en") == "en_US-lessac-medium.onnx"
+    assert speaker.selected_filename("en") == "en_GB-jarvis-high.onnx"
 
 
 # ---------------------------------------------------------------------------
@@ -257,12 +257,12 @@ def make_kartoffel_speaker(tmp_path, handle=None):
 
 def test_ui_voice_dropdown_specs_and_values_cover_all_engines(tmp_path):
     piper = Speaker(tmp_path, engine="piper")
-    assert selected_voice_value(piper, "en") == "en_US-lessac-medium"
+    assert selected_voice_value(piper, "en") == "en_GB-jarvis-high"
     spec = voice_dropdown_spec(piper, "en", "en_US-amy-medium")
     assert spec["interactive"] is True and spec["value"] == "en_US-amy-medium"
     assert spec["label"] == "English voice (Piper model)"
     # A wrong-language current value is ignored rather than displayed.
-    assert voice_dropdown_spec(piper, "en", "ru_RU-irina-medium")["value"] == "en_US-lessac-medium"
+    assert voice_dropdown_spec(piper, "en", "ru_RU-irina-medium")["value"] == "en_GB-jarvis-high"
 
     kartoffel = Speaker(tmp_path, engine="kartoffel-nano")
     assert selected_voice_value(kartoffel, "de") == "m10"

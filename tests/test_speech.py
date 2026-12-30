@@ -420,17 +420,17 @@ def test_speaker_speaks_with_selected_voice_and_caches_by_file(tmp_path):
     speaker = Speaker(tmp_path, voice_loader=loader)
     out = tmp_path / "out.wav"
     # Default selection is the catalogue voice for the language.
-    assert speaker.selected_filename("en") == "en_US-lessac-medium.onnx"
+    assert speaker.selected_filename("en") == "en_GB-jarvis-high.onnx"
     speaker.synthesize("Hello.", "en", out)
     assert speaker.set_voice("en", "en_US-amy-medium") == "en_US-amy-medium.onnx"
     speaker.synthesize("Hello again.", "en", out)
     speaker.synthesize("And again.", "en", out)  # cached, no reload
-    assert loaded == ["en_US-lessac-medium.onnx", "en_US-amy-medium.onnx"]
+    assert loaded == ["en_GB-jarvis-high.onnx", "en_US-amy-medium.onnx"]
     # Switching back reuses the already-loaded default voice.
-    speaker.set_voice("en", "en_US-lessac-medium.onnx")
+    speaker.set_voice("en", "en_GB-jarvis-high.onnx")
     speaker.synthesize("Back.", "en", out)
     assert len(loaded) == 2
-    assert set(speaker._voices) == {"en_US-lessac-medium.onnx", "en_US-amy-medium.onnx"}
+    assert set(speaker._voices) == {"en_GB-jarvis-high.onnx", "en_US-amy-medium.onnx"}
 
 
 def test_speaker_rejects_voice_for_wrong_language(tmp_path):
@@ -438,7 +438,7 @@ def test_speaker_rejects_voice_for_wrong_language(tmp_path):
     with pytest.raises(ValueError, match="cannot be selected"):
         speaker.set_voice("en", "ru_RU-irina-medium")
     # The failed pick leaves the previous (default) selection in place.
-    assert speaker.selected_filename("en") == "en_US-lessac-medium.onnx"
+    assert speaker.selected_filename("en") == "en_GB-jarvis-high.onnx"
 
 
 def test_piper_unpronounceable_text_yields_brief_silence(tmp_path):
@@ -744,9 +744,9 @@ def test_speaker_piper_warmup_swallows_synthesis_error(tmp_path, monkeypatch):
     except ImportError:
         from piper import voice as piper_voice
 
-    model = tmp_path / "en_US-lessac-medium.onnx"
+    model = tmp_path / "en_GB-jarvis-high.onnx"
     model.write_bytes(b"x" * 2048)
-    (tmp_path / "en_US-lessac-medium.onnx.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "en_GB-jarvis-high.onnx.json").write_text("{}", encoding="utf-8")
 
     class BrokenVoice:
         def synthesize(self, text):
@@ -774,7 +774,7 @@ def test_speaker_reset_voice_all_and_explicit_voice_loading(tmp_path):
     assert speaker.selected_filename("en") == "en_US-amy-medium.onnx"
     assert speaker.selected_filename("de") == "de_DE-ramona-low.onnx"
     speaker.reset_voice()
-    assert speaker.selected_filename("en") == "en_US-lessac-medium.onnx"
+    assert speaker.selected_filename("en") == "en_GB-jarvis-high.onnx"
     assert speaker.selected_filename("de") == "de_DE-thorsten-medium.onnx"
 
 
