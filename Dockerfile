@@ -20,8 +20,10 @@ COPY --from=ghcr.io/astral-sh/uv:0.10 /uv /usr/local/bin/uv
 
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
-COPY src ./src
+RUN uv sync --frozen --no-dev --no-install-project --extra all-tts --extra cuda \
+    && rm -rf /root/.cache/uv
 
+COPY src ./src
 RUN uv sync --frozen --no-dev --extra all-tts --extra cuda \
     && rm -rf /root/.cache/uv
 

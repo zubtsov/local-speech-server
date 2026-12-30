@@ -84,6 +84,22 @@ def build_speech_app(
     tts_lock = threading.Lock()
     started = time.monotonic()
 
+    def _synthesize_wav(
+        text: str, *, lang: str, engine: str, voice: Any = None
+    ) -> tuple[bytes, float]:
+        with tempfile.TemporaryDirectory(prefix="lss-tts-") as tmp:
+            out_path = Path(tmp) / "out.wav"
+            with tts_lock:
+                if hasattr(tts, "set_engine"):
+                    tts.set_engine(engine)
+                if voice and voice != "auto" and hasattr(tts, "set_voice"):
+                    try:
+                        tts.set_voice(lang, str(voice))
+                    except ValueError:
+                        pass
+                dur = float(tts.synthesize(text, lang, out_path, engine=engine))
+            return out_path.read_bytes(), dur
+
     def _wav_response(wav_bytes: bytes, *, duration: float, lang: str, engine: str) -> Response:
         return Response(
             content=wav_bytes,
@@ -273,22 +289,10 @@ def build_speech_app(
                 headers={"X-Skipped-Reason": f"unsupported-language:{lang}"},
             )
 
-        def _run_tts() -> tuple[bytes, float]:
-            with tempfile.TemporaryDirectory(prefix="lss-tts-") as tmp:
-                out_path = Path(tmp) / "out.wav"
-                with tts_lock:
-                    if hasattr(tts, "set_engine"):
-                        tts.set_engine(engine)
-                    if voice and voice != "auto" and hasattr(tts, "set_voice"):
-                        try:
-                            tts.set_voice(lang, str(voice))
-                        except ValueError:
-                            pass
-                    dur = float(tts.synthesize(clean, lang, out_path, engine=engine))
-                return out_path.read_bytes(), dur
-
         try:
-            wav_bytes, duration = await anyio.to_thread.run_sync(_run_tts)
+            wav_bytes, duration = await anyio.to_thread.run_sync(
+                lambda: _synthesize_wav(clean, lang=lang, engine=engine, voice=voice)
+            )
         except (VoiceMissingError, TtsDependencyMissingError) as exc:
             return JSONResponse({"error": str(exc), "code": "voice_unavailable"}, status_code=422)
         except Exception as exc:
@@ -349,22 +353,10 @@ def build_speech_app(
         sample_text = VOICE_TEST_SAMPLES.get(lang, VOICE_TEST_SAMPLES["en"])
         voice = (payload or {}).get("voice")
 
-        def _run_test() -> tuple[bytes, float]:
-            with tempfile.TemporaryDirectory(prefix="lss-test-") as tmp:
-                out_path = Path(tmp) / "test.wav"
-                with tts_lock:
-                    if hasattr(tts, "set_engine"):
-                        tts.set_engine(engine)
-                    if voice and voice != "auto" and hasattr(tts, "set_voice"):
-                        try:
-                            tts.set_voice(lang, str(voice))
-                        except ValueError:
-                            pass
-                    dur = float(tts.synthesize(sample_text, lang, out_path, engine=engine))
-                return out_path.read_bytes(), dur
-
         try:
-            wav_bytes, duration = await anyio.to_thread.run_sync(_run_test)
+            wav_bytes, duration = await anyio.to_thread.run_sync(
+                lambda: _synthesize_wav(sample_text, lang=lang, engine=engine, voice=voice)
+            )
         except (VoiceMissingError, TtsDependencyMissingError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
         except Exception as exc:
