@@ -515,6 +515,53 @@ def test_lenient_whisper_audio_decode_matches_pyav_wav(tmp_path):
     assert np.abs(audio).max() > 0.001
 
 
+def test_lenient_audio_decode_falls_back_to_ffmpeg_and_wav_without_pyav(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+
+    np = pytest.importorskip("numpy")
+    from local_speech_server.speech.whisper import _decode_audio_lenient
+
+    path = tmp_path / "tone.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(2)
+        wav.setsampwidth(2)
+        wav.setframerate(32000)
+        wav.writeframes(b"\x00\x10\x00\x10" * 3200)
+
+    monkeypatch.setitem(sys.modules, "av", None)
+
+    # 1. With ffmpeg present: uses ffmpeg CLI and returns float32 array.
+    expected = np.array([0.25, -0.5, 0.75], dtype="<f4")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/ffmpeg")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, expected.tobytes(), b""),
+    )
+    decoded_ffmpeg = _decode_audio_lenient(path, sampling_rate=16000)
+    assert decoded_ffmpeg.dtype == np.float32
+    assert np.allclose(decoded_ffmpeg, expected)
+
+    # 2. Without ffmpeg: falls back to stdlib wave decoding + resampling.
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    decoded_wav = _decode_audio_lenient(path, sampling_rate=16000)
+    assert decoded_wav.dtype == np.float32
+    assert 1550 <= len(decoded_wav) <= 1650
+    assert np.abs(decoded_wav).max() > 0.001
+
+
+def test_missing_faster_whisper_raises_clear_error_without_cpu_fallback(monkeypatch):
+    from local_speech_server.speech.whisper import WhisperDependencyMissingError
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)
+    t = Transcriber(model_name="small", device="auto")
+    with pytest.raises(WhisperDependencyMissingError, match="faster-whisper"):
+        t.ensure_loaded()
+    assert t.effective_device is None
+    assert t.load_warning is None
+
+
 def test_cuda_decode_error_uses_lenient_decode_without_cpu_fallback(tmp_path):
     # "Invalid argument: 'avcodec_send_packet()' returned 22" comes from
     # PyAV decoding a bad packet, not CUDA; retrying the same file on CPU
@@ -712,7 +759,7 @@ def test_speaker_passes_resolved_config_to_piper_load(tmp_path, monkeypatch):
     try:
         from piper_tts import voice as piper_voice
     except ImportError:
-        from piper import voice as piper_voice
+        piper_voice = pytest.importorskip("piper.voice")
 
     model = tmp_path / "EN_US-AMY-MEDIUM.ONNX"
     model.write_bytes(b"x" * 2048)
@@ -742,7 +789,7 @@ def test_speaker_piper_warmup_swallows_synthesis_error(tmp_path, monkeypatch):
     try:
         from piper_tts import voice as piper_voice
     except ImportError:
-        from piper import voice as piper_voice
+        piper_voice = pytest.importorskip("piper.voice")
 
     model = tmp_path / "en_GB-jarvis-high.onnx"
     model.write_bytes(b"x" * 2048)

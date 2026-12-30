@@ -227,13 +227,103 @@ def _is_audio_decode_error(exc: BaseException) -> bool:
     return False
 
 
+def _decode_audio_ffmpeg(audio_path: str | Path, sampling_rate: int = 16000) -> Any:
+    """Decode audio to 16 kHz mono float32 via the ``ffmpeg`` CLI."""
+    import shutil
+    import subprocess
+
+    import numpy as np
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise FileNotFoundError("ffmpeg executable not found")
+    cmd = [
+        ffmpeg_bin,
+        "-nostdin",
+        "-v",
+        "error",
+        "-err_detect",
+        "ignore_err",
+        "-i",
+        str(audio_path),
+        "-vn",
+        "-sn",
+        "-dn",
+        "-ac",
+        "1",
+        "-ar",
+        str(int(sampling_rate)),
+        "-f",
+        "f32le",
+        "pipe:1",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, check=False)
+    if proc.returncode != 0 and not proc.stdout:
+        stderr = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"ffmpeg could not decode {audio_path!s}: {stderr or proc.returncode}")
+    usable = len(proc.stdout) - (len(proc.stdout) % 4)
+    if usable <= 0:
+        raise ValueError(f"could not decode any audio from {audio_path!s}")
+    return np.frombuffer(proc.stdout[:usable], dtype="<f4").copy()
+
+
+def _decode_audio_wav(audio_path: str | Path, sampling_rate: int = 16000) -> Any:
+    """Decode uncompressed PCM WAV to mono float32 using stdlib ``wave``."""
+    import wave
+
+    import numpy as np
+
+    with wave.open(str(audio_path), "rb") as wav:
+        channels = wav.getnchannels()
+        sampwidth = wav.getsampwidth()
+        rate = wav.getframerate()
+        raw = wav.readframes(wav.getnframes())
+    if not raw or channels <= 0 or rate <= 0:
+        raise ValueError(f"could not decode any audio from {audio_path!s}")
+    if sampwidth == 1:
+        samples = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    elif sampwidth == 2:
+        samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    elif sampwidth == 4:
+        samples = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
+    else:
+        raise ValueError(f"unsupported WAV sample width {sampwidth} in {audio_path!s}")
+    if channels > 1:
+        frames = samples.size // channels
+        samples = samples[: frames * channels].reshape(frames, channels).mean(axis=1)
+    if rate != sampling_rate and samples.size > 1:
+        out_len = max(1, int(round(samples.size * (sampling_rate / rate))))
+        x_old = np.linspace(0.0, 1.0, num=samples.size, endpoint=False)
+        x_new = np.linspace(0.0, 1.0, num=out_len, endpoint=False)
+        samples = np.interp(x_new, x_old, samples).astype(np.float32)
+    return np.ascontiguousarray(samples, dtype=np.float32)
+
+
 def _decode_audio_lenient(audio_path: str | Path, sampling_rate: int = 16000) -> Any:
-    """Decode audio to 16 kHz mono float32, skipping bad packets."""
+    """Decode audio to 16 kHz mono float32, skipping bad packets.
+
+    Prefers PyAV (``av``) when installed; falls back to the ``ffmpeg`` CLI
+    (e.g. minimal audio-only FFmpeg in thin containers) and finally stdlib
+    ``wave`` for uncompressed PCM WAV inputs.
+    """
     import gc
     import io
 
-    import av
     import numpy as np
+
+    try:
+        import av
+    except ModuleNotFoundError:
+        try:
+            return _decode_audio_ffmpeg(audio_path, sampling_rate=sampling_rate)
+        except FileNotFoundError:
+            try:
+                return _decode_audio_wav(audio_path, sampling_rate=sampling_rate)
+            except Exception as wav_exc:
+                raise RuntimeError(
+                    f"Cannot decode audio {audio_path!s}: neither PyAV ('av') nor "
+                    f"'ffmpeg' is installed, and stdlib WAV decoding failed ({wav_exc})."
+                ) from wav_exc
 
     resampler = av.audio.resampler.AudioResampler(
         format="s16",
@@ -274,6 +364,10 @@ def _decode_audio_lenient(audio_path: str | Path, sampling_rate: int = 16000) ->
         raise ValueError(f"could not decode any audio from {audio_path!s}")
     audio = np.frombuffer(raw_buffer.getbuffer(), dtype=dtype)
     return audio.astype(np.float32) / 32768.0
+
+
+class WhisperDependencyMissingError(RuntimeError):
+    """``faster-whisper`` is not installed in the current environment."""
 
 
 class WhisperDownloadError(RuntimeError):
@@ -462,7 +556,14 @@ class Transcriber:
     def _make_model(self, model_name: str, device: str, compute_type: str) -> Any:
         if self._model_factory is not None:
             return self._model_factory(model_name, device=device, compute_type=compute_type)
-        from faster_whisper import WhisperModel
+        try:
+            from faster_whisper import WhisperModel
+        except ModuleNotFoundError as exc:
+            raise WhisperDependencyMissingError(
+                f"Cannot load faster-whisper model {model_name!r}: 'faster-whisper' is not "
+                "installed in this environment (default STT is 'tinyasr'). Install the 'whisper' "
+                "extra (uv sync --extra whisper) or use the :whisper-cuda Docker image."
+            ) from exc
 
         return WhisperModel(model_name, device=device, compute_type=compute_type)
 
@@ -588,7 +689,7 @@ class Transcriber:
         # auto: try CUDA (RTX 3060), fall back to CPU gracefully
         try:
             return build("cuda", "int8_float16"), "cuda", None
-        except _StaleLoadError:
+        except _StaleLoadError, WhisperDependencyMissingError:
             raise
         except WhisperDownloadError as exc:
             # Not a CUDA problem at all: the model files themselves

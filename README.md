@@ -4,21 +4,23 @@ Local **EN / DE / RU** speech-to-text (STT) and text-to-speech (TTS) Python libr
 
 ## Features
 
-- **STT:** [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper) (with Windows CUDA 12 DLL preload + automatic CPU fallback) and an optional pluggable [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR) ctypes loader.
+- **STT:**
+  - `tinyasr` (default) — pluggable [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR) INT4 CPU ctypes loader (`dkaraush/tinyasr`, Apache-2.0).
+  - `faster-whisper` (`--extra whisper` / `:whisper-cuda` Docker tag) — with CUDA 12 + automatic CPU fallback.
 - **TTS:**
-  - `piper` — fast local ONNX voices (`rhasspy/piper-voices` EN/DE/RU + `vishalrao8/piper-jarvis-high` `en_GB-jarvis-high`), auto-downloaded lazily on first use or via `local-speech-download-voices` CLI.
-  - `kartoffel-nano` (`--extra kartoffel-tts`) — Kartoffel TinyVoca Nano (German-only CPU ONNX).
-- **Speech helpers:** `SentenceSplitter`, markdown stripping, EN/DE/RU language detection, `"new session"` voice-command parser, reply language planner, and rolling WAV store.
+  - `piper` (`--extra piper` / `--extra server`) — fast local ONNX voices (`rhasspy/piper-voices` EN/DE/RU + `vishalrao8/piper-jarvis-high` `en_GB-jarvis-high`), auto-downloaded lazily on first use or via `local-speech-download-voices` CLI.
+  - `kartoffel-nano` (`--extra kartoffel-tts` / `--extra server`) — Kartoffel TinyVoca Nano (German-only CPU ONNX).
+- **Lightweight core package:** installing `local-speech-server` without extras only pulls the pure-Python HTTP/client/dialogue/catalogue helpers (so thin clients like `pi-web-voice` stay tiny).
 - **Loopback HTTP server (`local-speech-server`):** serves `/healthz`, `/readyz`, `/v1/status`, `/v1/stt/transcribe`, `/v1/tts/synthesize`, `/v1/tts/plan`, `/v1/tts/test` plus matching `HttpTranscriber` and `HttpSpeaker` clients.
 
 ## Quick start
 
 ```bash
-# Install with Piper (default, no extra deps)
-uv tool install git+https://github.com/zubtsov/local-speech-server
+# Install the thin CPU server (TinyASR + Piper + Kartoffel Nano)
+uv tool install "local-speech-server[server] @ git+https://github.com/zubtsov/local-speech-server"
 
-# Or include Kartoffel Nano extras
-uv tool install "local-speech-server[kartoffel-tts] @ git+https://github.com/zubtsov/local-speech-server"
+# Or include faster-whisper + PyAV as well
+uv tool install "local-speech-server[full] @ git+https://github.com/zubtsov/local-speech-server"
 
 # Download default Piper EN/DE/RU voices
 local-speech-download-voices
@@ -27,18 +29,18 @@ local-speech-download-voices
 local-speech-server --stt-model tinyasr --tts-engine piper
 ```
 
-## Docker container (host GPU + lazy first-run model loading)
+## Docker containers (lazy first-run model loading into a shared named volume)
 
-No voice models are baked into the container image; Whisper, TinyASR, Piper (including `en_GB-jarvis-high`), and Kartoffel Nano models download lazily on first run into `/data`:
+No voice models are baked into the container images. Mount a shared Docker named volume (e.g. `local-speech-data:/data`) so TinyASR, Piper (including `en_GB-jarvis-high`), Kartoffel Nano, and Whisper models download once on first use and are reused across container restarts and multiple instances:
 
 ```bash
-# With host NVIDIA GPU (falls back to CPU automatically if unavailable)
-docker run --rm --gpus all -p 127.0.0.1:7900:7900 -v local-speech-data:/data \
-  ghcr.io/zubtsov/local-speech-server:latest --stt-model large-v3-turbo --tts-engine piper
-
-# CPU-only host
+# Thin CPU image (<500 MB): TinyASR + Piper EN/DE/RU + Kartoffel Nano
 docker run --rm -p 127.0.0.1:7900:7900 -v local-speech-data:/data \
   ghcr.io/zubtsov/local-speech-server:latest --stt-model tinyasr --tts-engine piper
+
+# Optional GPU image for faster-whisper models (shares the same /data named volume)
+docker run --rm --gpus all -p 127.0.0.1:7900:7900 -v local-speech-data:/data \
+  ghcr.io/zubtsov/local-speech-server:whisper-cuda --stt-model large-v3-turbo --tts-engine piper
 ```
 
 ## Optional TinyASR backend
@@ -48,7 +50,7 @@ docker run --rm -p 127.0.0.1:7900:7900 -v local-speech-data:/data \
 ## Development
 
 ```bash
-uv sync
+uv sync --extra full
 uv run pytest
 uv run ruff check src tests
 uv run ruff format --check src tests
