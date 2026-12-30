@@ -165,3 +165,20 @@ def test_http_speaker_downloaded_voices_drive_options(monkeypatch, tmp_path):
     labels = dict((val, lbl) for lbl, val in spec["choices"])
     assert labels["en_GB-jarvis-high"] == "en_GB-jarvis-high (downloaded)"
     assert labels["en_US-lessac-medium"] == "en_US-lessac-medium (downloads on first use)"
+
+
+def test_serve_speech_server_requires_allow_remote_for_non_loopback():
+    import pytest
+
+    from local_speech_server.speech.server import build_parser, serve_speech_server
+
+    with pytest.raises(ValueError, match="allow-remote"):
+        serve_speech_server(host="0.0.0.0", allow_remote=False)
+
+    args = build_parser().parse_args(["--host", "0.0.0.0", "--allow-remote"])
+    assert args.host == "0.0.0.0"
+    assert args.allow_remote is True
+    assert args.no_auto_download_voices is False
+
+    args_no_dl = build_parser().parse_args(["--no-auto-download-voices"])
+    assert args_no_dl.no_auto_download_voices is True

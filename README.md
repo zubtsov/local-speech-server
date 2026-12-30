@@ -27,6 +27,20 @@ local-speech-download-voices
 local-speech-server --stt-model small --tts-engine piper
 ```
 
+## Docker container (host GPU + lazy first-run model loading)
+
+No voice models are baked into the container image; Whisper, TinyASR, Piper (including `en_GB-jarvis-high`), and Kartoffel Nano models download lazily on first run into `/data`:
+
+```bash
+# With host NVIDIA GPU (falls back to CPU automatically if unavailable)
+docker run --rm --gpus all -p 127.0.0.1:7900:7900 -v local-speech-data:/data \
+  ghcr.io/zubtsov/local-speech-server:latest --stt-model large-v3-turbo --tts-engine piper
+
+# CPU-only host
+docker run --rm -p 127.0.0.1:7900:7900 -v local-speech-data:/data \
+  ghcr.io/zubtsov/local-speech-server:latest --stt-model tinyasr --tts-engine piper
+```
+
 ## Optional TinyASR backend
 
 [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) is licensed under **Apache-2.0**. On Windows x64, selecting `--stt-model tinyasr` automatically downloads and SHA-256-verifies `tinyasr.dll` from [`zubtsov/tinyasr` GitHub Releases](https://github.com/zubtsov/tinyasr/releases) into `~/.local-speech-server/tinyasr/`, and downloads the INT4 model packs lazily from [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR). You can also point `LOCAL_SPEECH_TINYASR_DLL` (or `WILHELM_TINYASR_DLL`) to your own compiled shared library on any platform.

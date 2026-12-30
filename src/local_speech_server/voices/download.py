@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from local_speech_server import __version__
+from local_speech_server.core.atomic_io import interprocess_lock
 from local_speech_server.voices.catalogue import (
     DEFAULT_VOICES,
     VOICE_CATALOGUE,
@@ -288,28 +289,38 @@ def _download_voice_files(
     63 MB model because its small config failed.
     """
     lang = voice_language(filename) or "?"
+    if not force and all(
+        _file_complete(resolve_voice_file(voices_dir, filename + suffix), is_model=not suffix)
+        for suffix in ("", ".json")
+    ):
+        for suffix in ("", ".json"):
+            print(f"[{lang}] already present: {resolve_voice_file(voices_dir, filename + suffix)}")
+        return []
     failures: list[str] = []
-    for suffix in ("", ".json"):
-        name = filename + suffix
-        is_model = not suffix
-        destiny = resolve_voice_file(voices_dir, name)
-        if not force and _file_complete(destiny, is_model=is_model):
-            print(f"[{lang}] already present: {destiny}")
-            continue
-        url = _voice_file_url(remote_dir, filename, suffix)
-        print(f"[{lang}] downloading {url} ...")
-        try:
-            _download(
-                url,
-                destiny,
-                attempts=attempts,
-                sleep=sleep,
-                restart=force,
-                validator=lambda path, is_model=is_model: _file_complete(path, is_model=is_model),
-            )
-        except Exception as exc:
-            failures.append(f"{url}: {exc}")
-            print(f"[{lang}] FAILED {url}: {exc}", file=sys.stderr)
+    with interprocess_lock(voices_dir / ".voices.lock", timeout=120.0):
+        for suffix in ("", ".json"):
+            name = filename + suffix
+            is_model = not suffix
+            destiny = resolve_voice_file(voices_dir, name)
+            if not force and _file_complete(destiny, is_model=is_model):
+                print(f"[{lang}] already present: {destiny}")
+                continue
+            url = _voice_file_url(remote_dir, filename, suffix)
+            print(f"[{lang}] downloading {url} ...")
+            try:
+                _download(
+                    url,
+                    destiny,
+                    attempts=attempts,
+                    sleep=sleep,
+                    restart=force,
+                    validator=lambda path, is_model=is_model: _file_complete(
+                        path, is_model=is_model
+                    ),
+                )
+            except Exception as exc:
+                failures.append(f"{url}: {exc}")
+                print(f"[{lang}] FAILED {url}: {exc}", file=sys.stderr)
     return failures
 
 

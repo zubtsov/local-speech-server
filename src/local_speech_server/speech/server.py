@@ -34,7 +34,9 @@ from local_speech_server.tts.engines import (
 )
 from local_speech_server.tts.runtime import TtsDependencyMissingError
 from local_speech_server.voices import (
+    DEFAULT_VOICES,
     discover_voice_files,
+    download_voices,
     known_voices,
     voice_is_downloaded,
     voice_stem,
@@ -383,31 +385,66 @@ def build_speech_app(
     )
 
 
+def _env_flag(name: str, *, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _ensure_default_voices_async(voices_dir: Path) -> None:
+    """Download any missing default EN/DE/RU Piper voices in the background on first run."""
+    missing = [
+        filename
+        for _remote, filename in DEFAULT_VOICES.values()
+        if not voice_is_downloaded(voices_dir, filename)
+    ]
+    if not missing:
+        return
+
+    def _worker() -> None:
+        try:
+            download_voices(voices_dir)
+        except Exception as exc:
+            print(f"[local-speech-server] Background default voice download failed: {exc}")
+
+    threading.Thread(target=_worker, name="default-voices-warmup", daemon=True).start()
+
+
 def serve_speech_server(
     *,
     host: str = "127.0.0.1",
     port: int = 7900,
+    allow_remote: bool = False,
     stt_model: str = "small",
     stt_device: str = "auto",
     stt_compute_type: str | None = None,
     tts_engine: str = "piper",
     voices_dir: Path | None = None,
+    auto_download_voices: bool = True,
 ) -> None:
-    """Run the local Speech Server on loopback."""
-    if not is_loopback_host(host):
-        raise ValueError(f"Speech server must bind to a loopback host, got {host!r}")
+    """Run the local Speech Server on loopback (or non-loopback with ``allow_remote=True``)."""
+    if not allow_remote and not is_loopback_host(host):
+        raise ValueError(
+            f"Speech server must bind to a loopback host, got {host!r} "
+            "(pass --allow-remote or set LOCAL_SPEECH_ALLOW_REMOTE=1 inside containers)"
+        )
     import uvicorn
 
+    resolved_voices = Path(voices_dir) if voices_dir is not None else default_voices_dir()
     app = build_speech_app(
         stt_model=stt_model,
         stt_device=stt_device,
         stt_compute_type=stt_compute_type,
         tts_engine=tts_engine,
-        voices_dir=voices_dir,
+        voices_dir=resolved_voices,
+        auto_download_voices=auto_download_voices,
     )
+    if auto_download_voices:
+        _ensure_default_voices_async(resolved_voices)
     print(f"local-speech-server: http://{host}:{port}")
     print(f"  Default STT : {stt_model} (device: {stt_device})")
-    print(f"  Default TTS : {tts_engine}")
+    print(f"  Default TTS : {tts_engine} (voices: {resolved_voices})")
     print(
         "  Endpoints   : /healthz, /readyz, /v1/status, "
         "/v1/stt/transcribe, /v1/tts/synthesize, /v1/tts/plan, /v1/tts/test"
@@ -425,6 +462,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--port",
         type=int,
         default=int(os.environ.get("LOCAL_SPEECH_PORT", "7900")),
+    )
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        default=_env_flag("LOCAL_SPEECH_ALLOW_REMOTE", default=False),
+        help="Allow binding --host outside loopback (e.g. 0.0.0.0 inside a Docker container)",
     )
     parser.add_argument(
         "--stt-model",
@@ -452,6 +495,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Directory for Piper .onnx voices",
     )
+    parser.add_argument(
+        "--no-auto-download-voices",
+        action="store_true",
+        default=not _env_flag("LOCAL_SPEECH_AUTO_DOWNLOAD_VOICES", default=True),
+        help="Disable lazy auto-downloading of Piper voices on first run",
+    )
     return parser
 
 
@@ -460,11 +509,13 @@ def main(argv: list[str] | None = None) -> None:
     serve_speech_server(
         host=args.host,
         port=args.port,
+        allow_remote=args.allow_remote,
         stt_model=args.stt_model,
         stt_device=args.stt_device,
         stt_compute_type=args.stt_compute_type,
         tts_engine=args.tts_engine,
         voices_dir=args.voices_dir,
+        auto_download_voices=not args.no_auto_download_voices,
     )
 
 
