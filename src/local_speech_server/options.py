@@ -41,8 +41,8 @@ def whisper_model_options(current: str | None) -> list[tuple[str, str]]:
     any Hugging Face id/path) is included as a selectable entry so the
     dropdown always reflects -- and can return to -- the startup model.
     """
-    options = [(info.label, info.name) for info in WHISPER_MODELS]
-    options.append((TINYASR_MODEL_INFO.label, TINYASR_MODEL_INFO.name))
+    options = [(TINYASR_MODEL_INFO.label, TINYASR_MODEL_INFO.name)]
+    options.extend((info.label, info.name) for info in WHISPER_MODELS)
     current = (current or "").strip()
     if current and not is_tinyasr_model(current) and current not in {v for _l, v in options}:
         options.append((f"{current} (current / custom)", current))

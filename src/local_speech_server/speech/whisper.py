@@ -31,13 +31,12 @@ class WhisperModelInfo:
     label: str
 
 
-#: faster-whisper models offered in the UI. ``large-v3-turbo`` (the
-#: default) keeps near large-v3 quality at a fraction of the cost;
-#: ``large-v3`` is the most accurate multilingual model; smaller ones
-#: trade accuracy for speed/size and are friendlier on CPU. Any other
-#: Hugging Face model id
-#: can still be passed with ``--whisper-model`` -- the UI then lists it
-#: as a custom entry so it stays selectable.
+#: faster-whisper models offered in the UI. ``large-v3-turbo`` keeps
+#: near large-v3 quality at a fraction of the cost; ``large-v3`` is the
+#: most accurate multilingual model; smaller ones trade accuracy for
+#: speed/size and are friendlier on CPU. Any other Hugging Face model id
+#: can still be passed with ``--stt-model`` -- the UI then lists it as a
+#: custom entry so it stays selectable.
 WHISPER_MODELS: tuple[WhisperModelInfo, ...] = (
     WhisperModelInfo("tiny", "tiny \u2014 fastest, least accurate (\u224875 MB)"),
     WhisperModelInfo("base", "base \u2014 fast (\u2248140 MB)"),
@@ -386,7 +385,7 @@ class Transcriber:
 
     def __init__(
         self,
-        model_name: str = "large-v3-turbo",
+        model_name: str = TINYASR_MODEL_ID,
         device: str = "auto",
         compute_type: str | None = None,
         model_factory: Any = None,  # injectable for tests

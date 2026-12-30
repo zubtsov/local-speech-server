@@ -23,8 +23,8 @@ uv tool install "local-speech-server[kartoffel-tts] @ git+https://github.com/zub
 # Download default Piper EN/DE/RU voices
 local-speech-download-voices
 
-# Start loopback speech server on http://127.0.0.1:7900
-local-speech-server --stt-model small --tts-engine piper
+# Start loopback speech server on http://127.0.0.1:7900 (defaults to tinyasr STT and piper TTS)
+local-speech-server --stt-model tinyasr --tts-engine piper
 ```
 
 ## Docker container (host GPU + lazy first-run model loading)

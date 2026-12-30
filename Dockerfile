@@ -36,6 +36,7 @@ ENV PATH="/app/.venv/bin:${PATH}" \
     LOCAL_SPEECH_HOST="0.0.0.0" \
     LOCAL_SPEECH_PORT="7900" \
     LOCAL_SPEECH_ALLOW_REMOTE="1" \
+    LOCAL_SPEECH_STT_MODEL="tinyasr" \
     LOCAL_SPEECH_AUTO_DOWNLOAD_VOICES="1" \
     LOCAL_SPEECH_VOICES_DIR="/data/voices" \
     LOCAL_SPEECH_TINYASR_DIR="/data/tinyasr" \

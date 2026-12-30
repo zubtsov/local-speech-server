@@ -53,7 +53,7 @@ _MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB defensive upload cap
 
 def build_speech_app(
     *,
-    stt_model: str = "small",
+    stt_model: str = "tinyasr",
     stt_device: str = "auto",
     stt_compute_type: str | None = None,
     tts_engine: str = "piper",
@@ -408,7 +408,7 @@ def serve_speech_server(
     host: str = "127.0.0.1",
     port: int = 7900,
     allow_remote: bool = False,
-    stt_model: str = "small",
+    stt_model: str = "tinyasr",
     stt_device: str = "auto",
     stt_compute_type: str | None = None,
     tts_engine: str = "piper",
@@ -463,8 +463,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--stt-model",
-        default=os.environ.get("LOCAL_SPEECH_STT_MODEL", "small"),
-        help="STT model: faster-whisper model name ('small', 'large-v3-turbo', ...) or 'tinyasr'",
+        default=os.environ.get("LOCAL_SPEECH_STT_MODEL", "tinyasr"),
+        help="STT model: 'tinyasr' (default) or faster-whisper model name ('small', 'large-v3-turbo', ...)",
     )
     parser.add_argument(
         "--stt-device",

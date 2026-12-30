@@ -335,8 +335,11 @@ def test_whisper_model_catalogue_covers_default():
     from local_speech_server.speech.server import build_parser
 
     default_model = build_parser().parse_args([]).stt_model
+    assert default_model == "tinyasr"
+    assert Transcriber().model_name == "tinyasr"
     names = whisper_model_names()
     ui_values = [value for _label, value in whisper_model_options(default_model)]
+    assert ui_values[0] == "tinyasr"
     assert default_model in ui_values
     assert "large-v3-turbo" in names and "small" in names
     assert all(info.label for info in WHISPER_MODELS)
