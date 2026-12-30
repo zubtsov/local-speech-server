@@ -793,3 +793,30 @@ def test_missing_selected_voice_error_names_the_voice(tmp_path):
         speaker.ensure_loaded("de")
     with pytest.raises(VoiceMissingError, match="download-voices de_DE-ramona-low"):
         speaker.ensure_loaded("de")
+
+
+def test_speaker_auto_downloads_missing_catalogue_voice_on_first_use(tmp_path, monkeypatch):
+    from local_speech_server.speech import speaker as speaker_module
+
+    downloaded: list[str] = []
+    loaded: list[str] = []
+
+    def fake_download(voices_dir, voice, **_kwargs):
+        downloaded.append(str(voice))
+        model = Path(voices_dir) / "en_GB-jarvis-high.onnx"
+        model.write_bytes(b"x" * 2048)
+        (Path(voices_dir) / "en_GB-jarvis-high.onnx.json").write_text("{}", encoding="utf-8")
+        return model
+
+    monkeypatch.setattr(speaker_module, "download_voice", fake_download)
+    speaker = Speaker(tmp_path, auto_download=True)
+    speaker._load_voice = lambda path, config_path=None: (
+        loaded.append(Path(path).name) or FakeVoice()
+    )
+    speaker.set_voice("en", "en_GB-jarvis-high")
+    speaker.ensure_loaded("en")
+    assert downloaded == ["en_GB-jarvis-high.onnx"]
+    assert loaded == ["en_GB-jarvis-high.onnx"]
+    # Second call uses cached voice without re-downloading.
+    speaker.ensure_loaded("en")
+    assert len(downloaded) == 1

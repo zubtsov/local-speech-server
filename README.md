@@ -6,7 +6,7 @@ Local **EN / DE / RU** speech-to-text (STT) and text-to-speech (TTS) Python libr
 
 - **STT:** [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper) (with Windows CUDA 12 DLL preload + automatic CPU fallback) and an optional pluggable [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR) ctypes loader.
 - **TTS:**
-  - `piper` — fast local ONNX voices (`rhasspy/piper-voices`, EN/DE/RU) + `local-speech-download-voices` CLI.
+  - `piper` — fast local ONNX voices (`rhasspy/piper-voices` EN/DE/RU + `vishalrao8/piper-jarvis-high` `en_GB-jarvis-high`), auto-downloaded lazily on first use or via `local-speech-download-voices` CLI.
   - `kartoffel-nano` (`--extra kartoffel-tts`) — Kartoffel TinyVoca Nano (German-only CPU ONNX).
 - **Speech helpers:** `SentenceSplitter`, markdown stripping, EN/DE/RU language detection, `"new session"` voice-command parser, reply language planner, and rolling WAV store.
 - **Loopback HTTP server (`local-speech-server`):** serves `/healthz`, `/readyz`, `/v1/status`, `/v1/stt/transcribe`, `/v1/tts/synthesize`, `/v1/tts/plan`, `/v1/tts/test` plus matching `HttpTranscriber` and `HttpSpeaker` clients.

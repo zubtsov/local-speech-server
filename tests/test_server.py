@@ -61,6 +61,8 @@ def test_speech_server_endpoints(tmp_path):
         "kartoffel-nano",
     }
     assert ready["tts"]["missing_modules_by_engine"]["piper"] == []
+    assert "en_GB-jarvis-high" in ready["tts"]["piper_voices"]
+    assert ready["tts"]["downloaded_voices"] == []
 
     # JSON STT
     res = client.post(
@@ -135,3 +137,31 @@ def test_http_speaker_missing_engine_modules(monkeypatch, tmp_path):
     monkeypatch.setattr(urllib.request, "urlopen", boom)
     offline = HttpSpeaker("http://127.0.0.1:7900", tmp_path, engine="kartoffel-nano")
     assert offline.missing_engine_modules("kartoffel-nano") == []
+    assert offline.downloaded_voices() is None
+
+
+def test_http_speaker_downloaded_voices_drive_options(monkeypatch, tmp_path):
+    import io
+    import json
+    import urllib.request
+
+    from local_speech_server.options import voice_dropdown_spec
+    from local_speech_server.speech.http_client import HttpSpeaker
+
+    payload = {
+        "tts": {
+            "engine": "piper",
+            "downloaded_voices": ["en_GB-jarvis-high"],
+        }
+    }
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda url, timeout=0: io.BytesIO(json.dumps(payload).encode("utf-8")),
+    )
+    speaker = HttpSpeaker("http://127.0.0.1:7900", tmp_path, engine="piper")
+    assert speaker.downloaded_voices() == {"en_gb-jarvis-high"}
+    spec = voice_dropdown_spec(speaker, "en")
+    labels = dict((val, lbl) for lbl, val in spec["choices"])
+    assert labels["en_GB-jarvis-high"] == "en_GB-jarvis-high (downloaded)"
+    assert labels["en_US-lessac-medium"] == "en_US-lessac-medium (downloads on first use)"

@@ -31,6 +31,7 @@ VOICE_CATALOGUE: dict[str, tuple[str, str]] = {
     "en_GB-alan-medium": ("en/en_GB/alan/medium", "en"),
     "en_GB-alan-low": ("en/en_GB/alan/low", "en"),
     "en_GB-alba-medium": ("en/en_GB/alba/medium", "en"),
+    "en_GB-jarvis-high": ("https://huggingface.co/vishalrao8/piper-jarvis-high/resolve/main", "en"),
     "de_DE-thorsten-medium": ("de/de_DE/thorsten/medium", "de"),
     "de_DE-thorsten-low": ("de/de_DE/thorsten/low", "de"),
     "de_DE-thorsten-high": ("de/de_DE/thorsten/high", "de"),

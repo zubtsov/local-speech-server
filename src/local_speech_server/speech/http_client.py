@@ -99,43 +99,50 @@ class HttpSpeaker:
         self.voices_dir = Path(voices_dir)
         self.engine = normalize_engine_id(engine)
         self._voices: dict[str, str] = {}
-        self._missing_cache: tuple[float, dict[str, list[str]]] | None = None
+        self._readyz_cache: tuple[float, dict[str, Any]] | None = None
+
+    def _fetch_readyz_tts(self) -> dict[str, Any]:
+        now = time.monotonic()
+        if (
+            self._readyz_cache is not None
+            and (now - self._readyz_cache[0]) < self._MISSING_CACHE_TTL_S
+        ):
+            return self._readyz_cache[1]
+        tts: dict[str, Any] = {}
+        try:
+            with urllib.request.urlopen(f"{self.endpoint}/readyz", timeout=2.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("tts"), dict):
+                tts = data["tts"]
+        except Exception:
+            tts = {}
+        self._readyz_cache = (now, tts)
+        return tts
 
     def missing_engine_modules(self, engine: str | None = None) -> list[str]:
         """Query the remote speech server for missing optional modules."""
         wanted = normalize_engine_id(engine or self.engine)
-        now = time.monotonic()
-        if (
-            self._missing_cache is not None
-            and (now - self._missing_cache[0]) < self._MISSING_CACHE_TTL_S
-        ):
-            return list(self._missing_cache[1].get(wanted, ()))
+        tts = self._fetch_readyz_tts()
+        by_engine = tts.get("missing_modules_by_engine")
+        if isinstance(by_engine, dict):
+            parsed = {
+                normalize_engine_id(str(k)): [str(m) for m in v]
+                for k, v in by_engine.items()
+                if isinstance(v, list)
+            }
+            return list(parsed.get(wanted, ()))
+        if isinstance(tts.get("engine"), str) and isinstance(tts.get("missing_modules"), list):
+            if normalize_engine_id(tts["engine"]) == wanted:
+                return [str(m) for m in tts["missing_modules"]]
+        return []
 
-        parsed: dict[str, list[str]] = {}
-        try:
-            with urllib.request.urlopen(f"{self.endpoint}/readyz", timeout=2.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except Exception:
-            self._missing_cache = (now, parsed)
-            return []
-
-        tts = data.get("tts") if isinstance(data, dict) else None
-        if isinstance(tts, dict):
-            by_engine = tts.get("missing_modules_by_engine")
-            if isinstance(by_engine, dict):
-                parsed = {
-                    normalize_engine_id(str(k)): [str(m) for m in v]
-                    for k, v in by_engine.items()
-                    if isinstance(v, list)
-                }
-            elif isinstance(tts.get("engine"), str) and isinstance(
-                tts.get("missing_modules"), list
-            ):
-                parsed = {
-                    normalize_engine_id(tts["engine"]): [str(m) for m in tts["missing_modules"]]
-                }
-        self._missing_cache = (now, parsed)
-        return list(parsed.get(wanted, ()))
+    def downloaded_voices(self) -> set[str] | None:
+        """Return downloaded Piper voice stems reported by the remote server, if available."""
+        tts = self._fetch_readyz_tts()
+        raw = tts.get("downloaded_voices")
+        if isinstance(raw, list):
+            return {str(v).lower() for v in raw if isinstance(v, str) and v}
+        return None
 
     def set_transcriber(self, _transcriber: Any) -> None:
         return None

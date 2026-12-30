@@ -265,6 +265,13 @@ def _download(
         return
 
 
+def _voice_file_url(remote_dir: str, filename: str, suffix: str = "") -> str:
+    """Resolve a catalogue remote location (relative path or full base URL)."""
+    if remote_dir.startswith(("https://", "http://")):
+        return f"{remote_dir.rstrip('/')}/{filename}{suffix}"
+    return f"{_CATALOGUE}/{remote_dir}/{filename}{suffix}"
+
+
 def _download_voice_files(
     voices_dir: Path,
     remote_dir: str,
@@ -289,7 +296,7 @@ def _download_voice_files(
         if not force and _file_complete(destiny, is_model=is_model):
             print(f"[{lang}] already present: {destiny}")
             continue
-        url = f"{_CATALOGUE}/{remote_dir}/{filename}{suffix}"
+        url = _voice_file_url(remote_dir, filename, suffix)
         print(f"[{lang}] downloading {url} ...")
         try:
             _download(

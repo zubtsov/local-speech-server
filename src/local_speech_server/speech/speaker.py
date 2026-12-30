@@ -31,10 +31,13 @@ from local_speech_server.tts.engines import normalize_engine_id
 from local_speech_server.tts.loaders import load_kartoffel_model
 from local_speech_server.tts.wav import write_pcm16_wav
 from local_speech_server.voices import (
+    VOICE_CATALOGUE,
+    download_voice,
     normalize_voice_name,
     resolve_voice_file,
     voice_filename,
     voice_language,
+    voice_stem,
 )
 
 logger = logging.getLogger(__name__)
@@ -55,11 +58,13 @@ class Speaker:
         engine: str = "piper",
         kartoffel_loader: Any = None,  # injectable for tests: () -> handle; CPU-only (ONNX)
         transcriber: Any = None,  # kept optional for caller compatibility
+        auto_download: bool = False,
     ) -> None:
         self.voices_dir = Path(voices_dir)
         self._voice_loader = voice_loader
         self.engine = normalize_engine_id(engine)
         self._transcriber = transcriber
+        self._auto_download = bool(auto_download)
         self._builtin_loaders = {
             "kartoffel-nano": kartoffel_loader or load_kartoffel_model,
         }
@@ -306,6 +311,11 @@ class Speaker:
         config_path = resolve_voice_file(self.voices_dir, model_path.name + ".json")
         return model_path.name, model_path, config_path
 
+    @staticmethod
+    def _is_catalogue_voice(filename: str) -> bool:
+        stem_lower = voice_stem(filename).lower()
+        return any(known.lower() == stem_lower for known in VOICE_CATALOGUE)
+
     def _ensure_piper_loaded(self, engine: str, lang: str, voice: str | Path | None = None) -> str:
         filename = (
             normalize_voice_name(voice)
@@ -316,20 +326,33 @@ class Speaker:
         with self._lock:
             if cache_key in self._voices:
                 return cache_key
-        if self._voice_loader is None and not (
-            model_path.is_file() and config_path.is_file() and model_path.stat().st_size > 1024
-        ):
-            stem = filename[: -len(".onnx")]
-            raise VoiceMissingError(
-                f"No {lang.upper()} Piper voice {stem!r} found in "
-                f"{self.voices_dir} (expected {model_path.name}). Run: "
-                f"uv run wilhelm-kuenstlich-download-voices {stem} "
-                "(then restart the UI), or pick an installed voice."
-            )
+
+        def _ready(mp: Path, cp: Path) -> bool:
+            return mp.is_file() and cp.is_file() and mp.stat().st_size > 1024
+
         with self._piper_load_lock:
             with self._lock:
                 if cache_key in self._voices:
                     return cache_key
+            if self._voice_loader is None and not _ready(model_path, config_path):
+                if self._auto_download and self._is_catalogue_voice(filename):
+                    try:
+                        download_voice(self.voices_dir, filename)
+                    except Exception as exc:
+                        stem = voice_stem(filename)
+                        raise VoiceMissingError(
+                            f"Failed to auto-download {lang.upper()} Piper voice {stem!r} "
+                            f"into {self.voices_dir}: {exc}"
+                        ) from exc
+                    cache_key, model_path, config_path = self._resolve_piper_voice(filename)
+                if not _ready(model_path, config_path):
+                    stem = filename[: -len(".onnx")]
+                    raise VoiceMissingError(
+                        f"No {lang.upper()} Piper voice {stem!r} found in "
+                        f"{self.voices_dir} (expected {model_path.name}). Run: "
+                        f"local-speech-download-voices {stem} "
+                        "(or pick an installed voice)."
+                    )
             loaded = self._load_voice(model_path, config_path)
             with self._lock:
                 self._voices[cache_key] = loaded

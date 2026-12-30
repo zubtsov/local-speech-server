@@ -50,16 +50,19 @@ def whisper_model_options(current: str | None) -> list[tuple[str, str]]:
 
 
 def voice_options(
-    voices_dir: Path, language: str, selected: str | None = None
+    voices_dir: Path,
+    language: str,
+    selected: str | None = None,
+    *,
+    downloaded_stems: set[str] | None = None,
 ) -> list[tuple[str, str]]:
     """(label, value) options for one language's Piper voice dropdown.
 
-    Voices present in ``voices_dir`` come first (the catalogue default
-    first of all), labelled by download state; the rest of the
-    catalogue follows, labelled as not downloaded -- fetch those with
-    ``wilhelm-kuenstlich-download-voices`` and restart the UI. Values
-    are voice stems (``en_US-amy-medium``). A currently selected voice
-    is always included, even if its files were removed since.
+    Voices present in ``voices_dir`` (or reported by ``downloaded_stems``)
+    come first (the catalogue default first of all), labelled by download
+    state; the rest of the catalogue follows. Values are voice stems
+    (``en_US-amy-medium``). A currently selected voice is always included,
+    even if its files were removed since.
     """
     lang = normalize_language(language)
     default_stem = default_voice_stem(lang)
@@ -77,11 +80,18 @@ def voice_options(
             seen.add(key)
             order.append(canonical_stem)
 
-    discovered = [
-        voice_stem(path.name)
-        for path in discover_voice_files(voices_dir)
-        if voice_language(path.name) == lang
-    ]
+    if downloaded_stems is not None:
+        discovered = [
+            canonical.get(stem.lower(), stem)
+            for stem in downloaded_stems
+            if voice_language(stem) == lang
+        ]
+    else:
+        discovered = [
+            voice_stem(path.name)
+            for path in discover_voice_files(voices_dir)
+            if voice_language(path.name) == lang
+        ]
     if any(stem.lower() == default_stem.lower() for stem in discovered):
         add(default_stem)
     for stem in sorted(discovered, key=str.lower):
@@ -96,7 +106,9 @@ def voice_options(
 
     options: list[tuple[str, str]] = []
     for stem in order:
-        if voice_is_downloaded(voices_dir, stem):
+        if downloaded_stems is not None:
+            note = "downloaded" if stem.lower() in downloaded_stems else "downloads on first use"
+        elif voice_is_downloaded(voices_dir, stem):
             note = "downloaded"
         elif resolve_voice_file(voices_dir, f"{stem}.onnx").is_file():
             note = "model present, .onnx.json missing"
@@ -223,7 +235,11 @@ def voice_dropdown_spec(speaker: Speaker, lang: str, current: str | None = None)
         if current and voice_language(current) == lang and not current.lower().endswith(".wav")
         else selected_voice_value(speaker, lang)
     )
-    choices = voice_options(speaker.voices_dir, lang, selected)
+    remote_downloaded = None
+    getter = getattr(speaker, "downloaded_voices", None)
+    if callable(getter):
+        remote_downloaded = getter()
+    choices = voice_options(speaker.voices_dir, lang, selected, downloaded_stems=remote_downloaded)
     values = [value for _label, value in choices]
     selected = _match_choice(selected, values)
     return {

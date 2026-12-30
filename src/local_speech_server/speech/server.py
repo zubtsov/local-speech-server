@@ -33,6 +33,12 @@ from local_speech_server.tts.engines import (
     tts_engine_ids,
 )
 from local_speech_server.tts.runtime import TtsDependencyMissingError
+from local_speech_server.voices import (
+    discover_voice_files,
+    known_voices,
+    voice_is_downloaded,
+    voice_stem,
+)
 
 VOICE_TEST_SAMPLES: dict[str, str] = {
     "en": "Hello! This is a quick local voice test.",
@@ -50,6 +56,7 @@ def build_speech_app(
     stt_compute_type: str | None = None,
     tts_engine: str = "piper",
     voices_dir: Path | None = None,
+    auto_download_voices: bool = True,
     transcriber: Any | None = None,
     speaker: Any | None = None,
 ) -> Any:
@@ -69,6 +76,7 @@ def build_speech_app(
         resolved_voices,
         engine=normalize_engine_id(tts_engine),
         transcriber=stt,
+        auto_download=auto_download_voices,
     )
     stt_lock = threading.Lock()
     tts_lock = threading.Lock()
@@ -111,6 +119,12 @@ def build_speech_app(
                     },
                     "extra_name": engine_info(engine).extra_name,
                     "voices_dir": str(resolved_voices),
+                    "downloaded_voices": [
+                        voice_stem(path.name)
+                        for path in discover_voice_files(resolved_voices)
+                        if voice_is_downloaded(resolved_voices, path.name)
+                    ],
+                    "piper_voices": known_voices(),
                 },
             }
         )
@@ -331,11 +345,19 @@ def build_speech_app(
                 status_code=422,
             )
         sample_text = VOICE_TEST_SAMPLES.get(lang, VOICE_TEST_SAMPLES["en"])
+        voice = (payload or {}).get("voice")
 
         def _run_test() -> tuple[bytes, float]:
             with tempfile.TemporaryDirectory(prefix="lss-test-") as tmp:
                 out_path = Path(tmp) / "test.wav"
                 with tts_lock:
+                    if hasattr(tts, "set_engine"):
+                        tts.set_engine(engine)
+                    if voice and voice != "auto" and hasattr(tts, "set_voice"):
+                        try:
+                            tts.set_voice(lang, str(voice))
+                        except ValueError:
+                            pass
                     dur = float(tts.synthesize(sample_text, lang, out_path, engine=engine))
                 return out_path.read_bytes(), dur
 

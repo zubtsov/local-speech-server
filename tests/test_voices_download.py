@@ -473,6 +473,27 @@ def test_download_voice_rejects_unknown_name(tmp_path):
         voices.download_voice(tmp_path, "xx_YY-nobody-medium")
 
 
+def test_download_jarvis_voice_uses_huggingface_repo_url(tmp_path, monkeypatch):
+    urls = []
+
+    def recording(request, timeout=None):
+        urls.append(request.full_url)
+        body = b"m" * 2048 if request.full_url.endswith(".onnx") else b"{}"
+        return ok_response(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", recording)
+    assert voices.voice_language("en_GB-jarvis-high") == "en"
+    assert "en_GB-jarvis-high" in voices.known_voices("en")
+    path = voices.download_voice(tmp_path, "en_GB-jarvis-high")
+    assert path == tmp_path / "en_GB-jarvis-high.onnx"
+    assert path.read_bytes() == b"m" * 2048
+    assert (tmp_path / "en_GB-jarvis-high.onnx.json").read_bytes() == b"{}"
+    assert urls == [
+        "https://huggingface.co/vishalrao8/piper-jarvis-high/resolve/main/en_GB-jarvis-high.onnx",
+        "https://huggingface.co/vishalrao8/piper-jarvis-high/resolve/main/en_GB-jarvis-high.onnx.json",
+    ]
+
+
 def test_cli_downloads_named_voice_only(tmp_path, monkeypatch):
     def recording(request, timeout=None):
         body = b"m" * 2048 if request.full_url.endswith(".onnx") else b"{}"
