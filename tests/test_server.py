@@ -395,3 +395,27 @@ def test_speaker_synthesize_stream_piper_and_kartoffel(tmp_path):
     assert k_chunks[0][1:] == (24000, 1, 2)
     assert len(k_chunks[0][0]) == 6
     assert len(k_chunks[1][0]) == 4
+
+
+def test_split_text_for_streaming_tts_handles_lines_and_long_clauses():
+    from local_speech_server.speech.text import split_text_for_streaming_tts
+
+    # Plain newline-separated items (e.g. extracted from HTML headings/lists).
+    items = split_text_for_streaming_tts("Summary\nFirst bullet item\nSecond bullet item")
+    assert items == ["Summary", "First bullet item", "Second bullet item"]
+
+    # Fenced code block stays collapsed into a single spoken marker.
+    fenced = split_text_for_streaming_tts("Intro.\n```python\nx = 1\ny = 2\n```\nOutro.")
+    assert fenced == ["Intro.", "(code omitted)", "Outro."]
+
+    # Overly long single sentence without periods is softly split at clause boundaries.
+    long_sentence = (
+        "This is a fairly long clause explaining the architecture, "
+        "followed by another clause about low latency streaming, "
+        "and then a third clause about avoiding delays during playback, "
+        "plus a fourth clause about caching the last ten rendered audio clips, "
+        "and finally a closing clause without any ending period"
+    )
+    parts = split_text_for_streaming_tts(long_sentence)
+    assert len(parts) >= 2
+    assert all(len(p) <= 220 for p in parts)

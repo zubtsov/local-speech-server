@@ -264,12 +264,41 @@ def strip_markdown_for_speech(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+_LONG_SEGMENT_MAX_CHARS = 220
+_CLAUSE_BREAK_RE = re.compile(r"(?:[;:]\s+|,\s+|\s+[—–-]\s+)")
+
+
+def _split_long_segment(text: str, max_chars: int = _LONG_SEGMENT_MAX_CHARS) -> list[str]:
+    """Softly split an overly long sentence on clause/word boundaries for low TTFB."""
+    remaining = text.strip()
+    if len(remaining) <= max_chars:
+        return [remaining] if remaining else []
+    pieces: list[str] = []
+    while len(remaining) > max_chars:
+        window = remaining[:max_chars]
+        split_at = -1
+        for match in _CLAUSE_BREAK_RE.finditer(window):
+            if match.end() >= max_chars // 3:
+                split_at = match.end()
+        if split_at == -1:
+            space_idx = window.rfind(" ")
+            split_at = space_idx + 1 if space_idx >= max_chars // 3 else max_chars
+        head = remaining[:split_at].strip()
+        if head:
+            pieces.append(head)
+        remaining = remaining[split_at:].strip()
+    if remaining:
+        pieces.append(remaining)
+    return pieces
+
+
 def split_text_for_streaming_tts(raw_text: str, *, strip_markdown: bool = True) -> list[str]:
     """Split a full message into speakable segments for low-latency TTS streaming.
 
-    Splits on Markdown blocks, blank lines, fenced code blocks, and sentence
-    boundaries *before* stripping Markdown so headings/bullets/paragraphs start
-    playing immediately without waiting for the rest of the message.
+    Splits on Markdown blocks, blank lines, single newlines, fenced code blocks,
+    and sentence boundaries *before* stripping Markdown so headings/bullets/paragraphs
+    start playing immediately without waiting for the rest of the message. Overly
+    long single sentences are softly split at clause boundaries to minimize TTFB.
     """
     text = str(raw_text or "").strip()
     if not text:
@@ -281,9 +310,17 @@ def split_text_for_streaming_tts(raw_text: str, *, strip_markdown: bool = True) 
         raw_segments.append(tail)
     out: list[str] = []
     for segment in raw_segments:
-        cleaned = strip_markdown_for_speech(segment) if strip_markdown else segment.strip()
-        if cleaned:
-            out.append(cleaned)
+        is_fenced = segment.lstrip().startswith(("```", "~~~"))
+        if is_fenced:
+            cleaned = strip_markdown_for_speech(segment) if strip_markdown else segment.strip()
+            if cleaned:
+                out.append(cleaned)
+            continue
+        for line in segment.splitlines():
+            cleaned = strip_markdown_for_speech(line) if strip_markdown else line.strip()
+            if not cleaned:
+                continue
+            out.extend(_split_long_segment(cleaned))
     return out
 
 

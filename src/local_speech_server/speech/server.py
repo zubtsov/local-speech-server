@@ -684,7 +684,7 @@ def serve_speech_server(
     print(f"  Default TTS : {tts_engine} (voices: {resolved_voices})")
     print(
         "  Endpoints   : /healthz, /readyz, /v1/status, "
-        "/v1/stt/transcribe, /v1/tts/synthesize, /v1/tts/plan, /v1/tts/test"
+        "/v1/stt/transcribe, /v1/tts/synthesize, /v1/tts/stream, /v1/tts/plan, /v1/tts/test"
     )
     uvicorn.run(app, host=host, port=port, log_level="warning")
 
