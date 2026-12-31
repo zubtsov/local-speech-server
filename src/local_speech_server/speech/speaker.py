@@ -511,9 +511,7 @@ class Speaker:
             stream_fn = getattr(model, "synthesize_stream", None)
             if callable(stream_fn):
                 yielded = False
-                for samples, sample_rate in stream_fn(
-                    text, language=lang, speaker=speaker_name
-                ):
+                for samples, sample_rate in stream_fn(text, language=lang, speaker=speaker_name):
                     pcm_bytes, _frames = samples_to_pcm16_bytes(samples)
                     if pcm_bytes:
                         yielded = True
@@ -521,8 +519,6 @@ class Speaker:
                 if not yielded:
                     yield b"\x00\x00" * 1102, int(getattr(model, "sample_rate", 24000)), 1, 2
             else:
-                samples, sample_rate = model.synthesize(
-                    text, language=lang, speaker=speaker_name
-                )
+                samples, sample_rate = model.synthesize(text, language=lang, speaker=speaker_name)
                 pcm_bytes, _frames = samples_to_pcm16_bytes(samples)
                 yield pcm_bytes, int(sample_rate), 1, 2

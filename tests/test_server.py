@@ -379,7 +379,9 @@ def test_speaker_synthesize_stream_piper_and_kartoffel(tmp_path):
     class _StreamingKartoffel:
         sample_rate = 24000
 
-        def synthesize_stream(self, text: str, language: str | None = None, speaker: str | None = None):
+        def synthesize_stream(
+            self, text: str, language: str | None = None, speaker: str | None = None
+        ):
             assert language == "de"
             assert speaker == "m10"
             yield [0.1, -0.1, 0.2], 24000

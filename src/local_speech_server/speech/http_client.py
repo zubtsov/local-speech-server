@@ -155,9 +155,7 @@ class HttpSpeaker:
         tts = self._fetch_readyz_tts()
         by_engine = tts.get("supports_streaming_by_engine")
         if isinstance(by_engine, dict):
-            parsed = {
-                normalize_engine_id(str(k)): bool(v) for k, v in by_engine.items()
-            }
+            parsed = {normalize_engine_id(str(k)): bool(v) for k, v in by_engine.items()}
             if wanted in parsed:
                 return parsed[wanted]
         if isinstance(tts.get("engine"), str) and isinstance(tts.get("supports_streaming"), bool):
