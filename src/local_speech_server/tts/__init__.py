@@ -20,6 +20,7 @@ from local_speech_server.tts.engines import (
     TTS_ENGINES,
     engine_info,
     engine_languages,
+    engine_supports_streaming,
     missing_engine_modules,
     normalize_engine_id,
     tts_engine_ids,
@@ -32,8 +33,10 @@ from local_speech_server.tts.runtime import (
     root_cause_text,
 )
 from local_speech_server.tts.wav import (
+    build_wav_bytes,
     flatten_samples,
     read_wav_floats,
+    samples_to_pcm16_bytes,
     write_pcm16_wav,
 )
 
@@ -46,14 +49,17 @@ __all__ = [
     "KARTOFFEL_VOICES",
     "TTS_ENGINES",
     "TtsDependencyMissingError",
+    "build_wav_bytes",
     "engine_info",
     "engine_languages",
+    "engine_supports_streaming",
     "flatten_samples",
     "load_kartoffel_model",
     "missing_engine_modules",
     "normalize_engine_id",
     "read_wav_floats",
     "root_cause_text",
+    "samples_to_pcm16_bytes",
     "tts_engine_ids",
     "write_pcm16_wav",
 ]

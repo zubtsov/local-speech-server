@@ -64,6 +64,8 @@ class TtsEngineInfo:
     switch_note: str = ""
     #: Background warmup scope printed at startup for optional engines.
     warmup_scope: str = ""
+    #: Whether this engine can emit incremental PCM chunks before synthesis completes.
+    supports_streaming: bool = False
 
     @property
     def short_name(self) -> str:
@@ -80,6 +82,7 @@ TTS_ENGINES: tuple[TtsEngineInfo, ...] = (
             "One small ONNX voice per language from the Piper catalogue; "
             "realtime-or-faster on CPU, no extra dependencies."
         ),
+        supports_streaming=True,
     ),
     TtsEngineInfo(
         id="kartoffel-nano",
@@ -105,6 +108,7 @@ TTS_ENGINES: tuple[TtsEngineInfo, ...] = (
             "use (no English or Russian in the voice dropdowns)."
         ),
         warmup_scope="Pi answers in German instead of English/Russian; German loads here.",
+        supports_streaming=True,
     ),
 )
 
@@ -149,6 +153,11 @@ def tts_engine_ids() -> list[str]:
 def engine_languages(engine: str | None) -> tuple[str, ...]:
     """Of en/de/ru, the languages ``engine`` can speak (see TtsEngineInfo)."""
     return engine_info(engine).languages
+
+
+def engine_supports_streaming(engine: str | None) -> bool:
+    """True when ``engine`` supports incremental chunk streaming during synthesis."""
+    return bool(engine_info(engine).supports_streaming)
 
 
 def missing_engine_modules(engine: str) -> list[str]:

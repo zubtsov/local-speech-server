@@ -184,3 +184,214 @@ def test_serve_speech_server_requires_allow_remote_for_non_loopback():
 
     args_no_dl = build_parser().parse_args(["--no-auto-download-voices"])
     assert args_no_dl.no_auto_download_voices is True
+
+
+class _StreamingStubSpeaker:
+    def __init__(self, voices_dir: Path, engine: str = "piper") -> None:
+        self.voices_dir = voices_dir
+        self.engine = engine
+        self.voice = "en_GB-jarvis-high.onnx"
+        self.calls: list[str] = []
+
+    def set_engine(self, engine: str) -> None:
+        self.engine = engine
+
+    def set_voice(self, lang: str, voice: str) -> None:
+        self.voice = voice
+
+    def selected_filename(self, lang: str, engine: str | None = None) -> str:
+        return self.voice
+
+    def synthesize(self, text: str, lang: str, out_path: Path, engine: str | None = None) -> float:
+        import wave
+
+        self.calls.append(f"wav:{text}")
+        with wave.open(str(out_path), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(22050)
+            wav.writeframes(b"\x01\x00" * 100)
+        return 100 / 22050
+
+    def synthesize_stream(
+        self, text: str, lang: str, voice: str | None = None, engine: str | None = None
+    ):
+        self.calls.append(f"stream:{text}")
+        yield b"\x02\x00" * 64, 22050, 1, 2
+        yield b"\x03\x00" * 64, 22050, 1, 2
+
+
+def test_tts_stream_and_lru_cache_of_10(tmp_path):
+    speaker = _StreamingStubSpeaker(tmp_path)
+    app = build_speech_app(
+        voices_dir=tmp_path,
+        transcriber=_StubTranscriber(),
+        speaker=speaker,
+    )
+    client = TestClient(app)
+
+    ready = client.get("/readyz").json()
+    assert ready["tts"]["supports_streaming"] is True
+    assert ready["tts"]["supports_streaming_by_engine"]["piper"] is True
+
+    # First request streams raw PCM16 chunks across multiple Markdown/sentence segments.
+    res = client.post(
+        "/v1/tts/stream",
+        json={"text": "# Heading\n\nFirst sentence. Second sentence.", "language": "en"},
+    )
+    assert res.status_code == 200
+    assert res.headers["content-type"] == "audio/pcm"
+    assert res.headers["x-audio-streaming"] == "true"
+    assert res.headers["x-audio-cache"] == "miss"
+    assert res.headers["x-audio-sample-rate"] == "22050"
+    assert res.headers["x-audio-channels"] == "1"
+    assert res.headers["x-audio-sample-width"] == "2"
+    # 3 segments x 2 chunks x 64 frames x 2 bytes
+    assert len(res.content) == 3 * 2 * 64 * 2
+    assert speaker.calls == [
+        "stream:Heading",
+        "stream:First sentence.",
+        "stream:Second sentence.",
+    ]
+
+    # Repeat request is an instant WAV cache hit with zero additional synthesis.
+    speaker.calls.clear()
+    hit = client.post(
+        "/v1/tts/stream",
+        json={"text": "# Heading\n\nFirst sentence. Second sentence.", "language": "en"},
+    )
+    assert hit.status_code == 200
+    assert hit.headers["content-type"] == "audio/wav"
+    assert hit.headers["x-audio-cache"] == "hit"
+    assert hit.content.startswith(b"RIFF")
+    assert speaker.calls == []
+
+    # Different voice uses a distinct cache key and misses.
+    other_voice = client.post(
+        "/v1/tts/stream",
+        json={
+            "text": "# Heading\n\nFirst sentence. Second sentence.",
+            "language": "en",
+            "voice": "en_US-lessac-medium",
+        },
+    )
+    assert other_voice.status_code == 200
+    assert other_voice.headers["x-audio-cache"] == "miss"
+    assert len(speaker.calls) == 3
+
+    # Verify LRU eviction keeps exactly the last 10 rendered audios.
+    speaker.calls.clear()
+    for idx in range(1, 11):
+        r = client.post("/v1/tts/stream", json={"text": f"Message number {idx}.", "language": "en"})
+        assert r.status_code == 200
+        assert r.headers["x-audio-cache"] == "miss"
+
+    # Access message 1 so it becomes MRU; message 2 becomes LRU.
+    speaker.calls.clear()
+    r1 = client.post("/v1/tts/stream", json={"text": "Message number 1.", "language": "en"})
+    assert r1.headers["x-audio-cache"] == "hit"
+    assert speaker.calls == []
+
+    # Adding message 11 must evict message 2 while keeping message 1 cached.
+    r11 = client.post("/v1/tts/stream", json={"text": "Message number 11.", "language": "en"})
+    assert r11.headers["x-audio-cache"] == "miss"
+
+    speaker.calls.clear()
+    assert (
+        client.post("/v1/tts/stream", json={"text": "Message number 1.", "language": "en"}).headers[
+            "x-audio-cache"
+        ]
+        == "hit"
+    )
+    assert speaker.calls == []
+
+    r2 = client.post("/v1/tts/stream", json={"text": "Message number 2.", "language": "en"})
+    assert r2.headers["x-audio-cache"] == "miss"
+    assert len(speaker.calls) == 1
+
+
+def test_tts_stream_fallback_for_non_streaming_speaker(tmp_path):
+    app = build_speech_app(
+        voices_dir=tmp_path,
+        transcriber=_StubTranscriber(),
+        speaker=_StubSpeaker(tmp_path),
+    )
+    client = TestClient(app)
+
+    res = client.post("/v1/tts/stream", json={"text": "Hello fallback.", "language": "en"})
+    assert res.status_code == 200
+    assert res.headers["content-type"] == "audio/wav"
+    assert res.headers["x-audio-streaming"] == "false"
+    assert res.headers["x-audio-cache"] == "miss"
+
+    hit = client.post("/v1/tts/stream", json={"text": "Hello fallback.", "language": "en"})
+    assert hit.headers["x-audio-cache"] == "hit"
+
+
+def test_http_speaker_supports_streaming(monkeypatch, tmp_path):
+    import io
+    import json
+    import urllib.request
+
+    from local_speech_server.speech.http_client import HttpSpeaker
+
+    payload = {
+        "tts": {
+            "engine": "piper",
+            "supports_streaming": True,
+            "supports_streaming_by_engine": {
+                "piper": True,
+                "kartoffel-nano": False,
+            },
+        }
+    }
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda url, timeout=0: io.BytesIO(json.dumps(payload).encode("utf-8")),
+    )
+    speaker = HttpSpeaker("http://127.0.0.1:7900", tmp_path, engine="piper")
+    assert speaker.supports_streaming("piper") is True
+    assert speaker.supports_streaming("kartoffel-nano") is False
+
+
+def test_speaker_synthesize_stream_piper_and_kartoffel(tmp_path):
+    from local_speech_server.speech.speaker import Speaker
+
+    class _Chunk:
+        def __init__(self, payload: bytes):
+            self.audio_int16_bytes = payload
+            self.sample_rate = 22050
+            self.sample_channels = 1
+            self.sample_width = 2
+
+    class _MultiChunkVoice:
+        def synthesize(self, text: str):
+            yield _Chunk(b"\x01\x00" * 16)
+            yield _Chunk(b"\x02\x00" * 24)
+
+    piper = Speaker(tmp_path, engine="piper", voice_loader=lambda _p: _MultiChunkVoice())
+    chunks = list(piper.synthesize_stream("Hello world.", "en"))
+    assert len(chunks) == 2
+    assert chunks[0] == (b"\x01\x00" * 16, 22050, 1, 2)
+    assert chunks[1] == (b"\x02\x00" * 24, 22050, 1, 2)
+
+    class _StreamingKartoffel:
+        sample_rate = 24000
+
+        def synthesize_stream(self, text: str, language: str | None = None, speaker: str | None = None):
+            assert language == "de"
+            assert speaker == "m10"
+            yield [0.1, -0.1, 0.2], 24000
+            yield [0.0, 0.3], 24000
+
+    kartoffel = Speaker(
+        tmp_path,
+        engine="kartoffel-nano",
+        kartoffel_loader=lambda: _StreamingKartoffel(),
+    )
+    k_chunks = list(kartoffel.synthesize_stream("Hallo Welt.", "de"))
+    assert len(k_chunks) == 2
+    assert k_chunks[0][1:] == (24000, 1, 2)
+    assert len(k_chunks[0][0]) == 6
+    assert len(k_chunks[1][0]) == 4

@@ -13,13 +13,73 @@ import shutil
 import tempfile
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
+from dataclasses import dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_WAV_MAX_FILES = 100
 DEFAULT_WAV_MAX_AGE_SECONDS = 600.0
+DEFAULT_AUDIO_CACHE_MAX_ENTRIES = 10
+DEFAULT_AUDIO_CACHE_MAX_ITEM_BYTES = 20 * 1024 * 1024  # 20 MiB per rendered clip
+
+
+@dataclass(frozen=True)
+class CachedAudio:
+    """One rendered audio clip stored in :class:`AudioLruCache`."""
+
+    wav_bytes: bytes
+    duration: float
+    language: str
+    engine: str
+    sample_rate: int = 22050
+    channels: int = 1
+    sample_width: int = 2
+
+
+class AudioLruCache:
+    """Thread-safe LRU cache retaining the last ``max_entries`` rendered audios."""
+
+    def __init__(
+        self,
+        max_entries: int = DEFAULT_AUDIO_CACHE_MAX_ENTRIES,
+        *,
+        max_item_bytes: int = DEFAULT_AUDIO_CACHE_MAX_ITEM_BYTES,
+    ) -> None:
+        self.max_entries = max(1, int(max_entries))
+        self.max_item_bytes = max(0, int(max_item_bytes))
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[tuple[str, ...], CachedAudio] = OrderedDict()
+
+    def get(self, key: tuple[str, ...]) -> CachedAudio | None:
+        with self._lock:
+            item = self._entries.get(key)
+            if item is None:
+                return None
+            self._entries.move_to_end(key)
+            return item
+
+    def put(self, key: tuple[str, ...], item: CachedAudio) -> bool:
+        if not item.wav_bytes:
+            return False
+        if self.max_item_bytes > 0 and len(item.wav_bytes) > self.max_item_bytes:
+            return False
+        with self._lock:
+            if key in self._entries:
+                self._entries.move_to_end(key)
+            self._entries[key] = item
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+        return True
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
 
 
 class AudioStore:

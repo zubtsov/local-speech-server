@@ -64,12 +64,7 @@ class KartoffelHandle:
             self._np = np
         return self._np
 
-    def synthesize(
-        self,
-        text: str,
-        language: str | None = None,
-        speaker: str | None = None,
-    ) -> tuple[list[float], int]:
+    def _validate_request(self, language: str | None, speaker: str | None) -> str:
         # Defense in depth (Speaker guards first): this model speaks
         # German only -- never feed it another language's text.
         if language is not None and (language or "")[:2].lower() != "de":
@@ -86,6 +81,15 @@ class KartoffelHandle:
                 f"Available ({len(self.speakers)}): "
                 f"{self.speakers[:10]} ..."
             )
+        return voice
+
+    def synthesize(
+        self,
+        text: str,
+        language: str | None = None,
+        speaker: str | None = None,
+    ) -> tuple[list[float], int]:
+        voice = self._validate_request(language, speaker)
         pieces: list = []
         for chunk in self._chunks(text):
             piece = self._synthesize_chunk(chunk, voice)
@@ -104,6 +108,29 @@ class KartoffelHandle:
         if peak > 1e-6:
             samples = samples * (0.92 / peak)
         return samples.tolist(), self.sample_rate
+
+    def synthesize_stream(
+        self,
+        text: str,
+        language: str | None = None,
+        speaker: str | None = None,
+    ):
+        """Yield ``(samples, sample_rate)`` chunks incrementally as each segment renders."""
+        voice = self._validate_request(language, speaker)
+        np = self._numpy()
+        yielded = False
+        for chunk in self._chunks(text):
+            piece = self._synthesize_chunk(chunk, voice)
+            if piece is None or not piece.size:
+                continue
+            peak = float(np.max(np.abs(piece)))
+            if peak > 1e-6:
+                gain = min(0.92 / peak, 4.0)
+                piece = piece * gain
+            yielded = True
+            yield piece.tolist(), self.sample_rate
+        if not yielded:
+            yield [0.0] * int(0.05 * self.sample_rate), self.sample_rate
 
     def warm_up(self) -> None:
         """Warm the G2P frontend + ONNX graphs with a tiny phrase."""

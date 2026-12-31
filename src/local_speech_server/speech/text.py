@@ -264,10 +264,34 @@ def strip_markdown_for_speech(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def split_text_for_streaming_tts(raw_text: str, *, strip_markdown: bool = True) -> list[str]:
+    """Split a full message into speakable segments for low-latency TTS streaming.
+
+    Splits on Markdown blocks, blank lines, fenced code blocks, and sentence
+    boundaries *before* stripping Markdown so headings/bullets/paragraphs start
+    playing immediately without waiting for the rest of the message.
+    """
+    text = str(raw_text or "").strip()
+    if not text:
+        return []
+    splitter = SentenceSplitter()
+    raw_segments = splitter.feed(text)
+    tail = splitter.flush()
+    if tail:
+        raw_segments.append(tail)
+    out: list[str] = []
+    for segment in raw_segments:
+        cleaned = strip_markdown_for_speech(segment) if strip_markdown else segment.strip()
+        if cleaned:
+            out.append(cleaned)
+    return out
+
+
 __all__ = [
     "SUPPORTED_LANGUAGES",
     "SentenceSplitter",
     "detect_text_language",
     "normalize_language",
+    "split_text_for_streaming_tts",
     "strip_markdown_for_speech",
 ]

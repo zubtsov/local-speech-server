@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import threading
 import wave
+from collections.abc import Iterator
 from itertools import chain
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,7 @@ from local_speech_server.tts.builtin_voices import (
 )
 from local_speech_server.tts.engines import normalize_engine_id
 from local_speech_server.tts.loaders import load_kartoffel_model
-from local_speech_server.tts.wav import write_pcm16_wav
+from local_speech_server.tts.wav import samples_to_pcm16_bytes, write_pcm16_wav
 from local_speech_server.voices import (
     VOICE_CATALOGUE,
     download_voice,
@@ -443,3 +444,85 @@ class Speaker:
         with self._synth_lock:
             samples, sample_rate = model.synthesize(text, language=lang, speaker=speaker_name)
         return write_pcm16_wav(out_path, samples, sample_rate)
+
+    def synthesize_stream(
+        self,
+        text: str,
+        language: str,
+        voice: str | Path | None = None,
+        *,
+        engine: str | None = None,
+    ) -> Iterator[tuple[bytes, int, int, int]]:
+        """Yield ``(pcm_bytes, sample_rate, channels, sample_width)`` chunks as synthesized."""
+        lang = normalize_language(language)
+        target_engine = self._engine() if engine is None else normalize_engine_id(engine)
+        bank = BUILTIN_VOICE_BANKS.get(target_engine)
+        if bank is not None:
+            yield from self._synthesize_builtin_stream(bank, text, lang, voice)
+            return
+        yield from self._synthesize_piper_stream(target_engine, text, lang, voice)
+
+    def _synthesize_piper_stream(
+        self,
+        engine: str,
+        text: str,
+        lang: str,
+        voice: str | Path | None,
+    ) -> Iterator[tuple[bytes, int, int, int]]:
+        filename = (
+            normalize_voice_name(voice)
+            if voice is not None
+            else self._selected_filename_for(engine, lang)
+        )
+        cache_key = self._ensure_piper_loaded(engine, lang, voice=filename)
+        with self._lock:
+            voice_obj = self._voices[cache_key]
+        yielded = False
+        with self._synth_lock:
+            for chunk in voice_obj.synthesize(text):
+                audio_bytes = bytes(chunk.audio_int16_bytes)
+                if not audio_bytes:
+                    continue
+                yielded = True
+                yield (
+                    audio_bytes,
+                    int(chunk.sample_rate),
+                    int(chunk.sample_channels),
+                    int(chunk.sample_width),
+                )
+        if not yielded:
+            yield b"\x00\x00" * 1102, 22050, 1, 2
+
+    def _synthesize_builtin_stream(
+        self,
+        bank: BuiltinVoiceBank,
+        text: str,
+        lang: str,
+        voice: str | Path | None,
+    ) -> Iterator[tuple[bytes, int, int, int]]:
+        if lang not in bank.languages:
+            raise VoiceMissingError(self._builtin_unsupported_message(bank, lang))
+        if voice is not None:
+            speaker_name = self._validate_builtin_voice(bank, lang, voice, selecting=False)
+        else:
+            speaker_name = self._selected_filename_for(bank.engine_id, lang)
+        model = self._ensure_builtin_loaded(bank, lang)
+        with self._synth_lock:
+            stream_fn = getattr(model, "synthesize_stream", None)
+            if callable(stream_fn):
+                yielded = False
+                for samples, sample_rate in stream_fn(
+                    text, language=lang, speaker=speaker_name
+                ):
+                    pcm_bytes, _frames = samples_to_pcm16_bytes(samples)
+                    if pcm_bytes:
+                        yielded = True
+                        yield pcm_bytes, int(sample_rate), 1, 2
+                if not yielded:
+                    yield b"\x00\x00" * 1102, int(getattr(model, "sample_rate", 24000)), 1, 2
+            else:
+                samples, sample_rate = model.synthesize(
+                    text, language=lang, speaker=speaker_name
+                )
+                pcm_bytes, _frames = samples_to_pcm16_bytes(samples)
+                yield pcm_bytes, int(sample_rate), 1, 2

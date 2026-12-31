@@ -9,24 +9,37 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import os
 import tempfile
 import threading
 import time
+import wave
 from pathlib import Path
 from typing import Any
 
 import anyio
 
+from local_speech_server.core.audio_store import (
+    DEFAULT_AUDIO_CACHE_MAX_ENTRIES,
+    AudioLruCache,
+    CachedAudio,
+)
 from local_speech_server.dialogue import parse_new_session_command, plan_reply_language
 from local_speech_server.languages import normalize_language
 from local_speech_server.paths import default_voices_dir, is_loopback_host
 from local_speech_server.speech.speaker import Speaker, VoiceMissingError
-from local_speech_server.speech.text import detect_text_language, strip_markdown_for_speech
+from local_speech_server.speech.streaming import TtsPcmStream
+from local_speech_server.speech.text import (
+    detect_text_language,
+    split_text_for_streaming_tts,
+    strip_markdown_for_speech,
+)
 from local_speech_server.speech.whisper import Transcriber
 from local_speech_server.tts.engines import (
     engine_info,
     engine_languages,
+    engine_supports_streaming,
     missing_engine_modules,
     normalize_engine_id,
     parse_engine_id,
@@ -65,7 +78,7 @@ def build_speech_app(
     """Create the Starlette ASGI app serving local STT and TTS endpoints."""
     from starlette.applications import Starlette
     from starlette.requests import Request
-    from starlette.responses import JSONResponse, Response
+    from starlette.responses import JSONResponse, Response, StreamingResponse
     from starlette.routing import Route
 
     resolved_voices = Path(voices_dir) if voices_dir is not None else default_voices_dir()
@@ -82,7 +95,26 @@ def build_speech_app(
     )
     stt_lock = threading.Lock()
     tts_lock = threading.Lock()
+    audio_cache = AudioLruCache(max_entries=DEFAULT_AUDIO_CACHE_MAX_ENTRIES)
     started = time.monotonic()
+
+    def _wav_metadata(wav_bytes: bytes) -> tuple[int, int, int]:
+        try:
+            with wave.open(io.BytesIO(wav_bytes), "rb") as wav:
+                return wav.getframerate(), wav.getnchannels(), wav.getsampwidth()
+        except Exception:
+            return 22050, 1, 2
+
+    def _resolve_tts_voice_key(lang: str, engine: str, voice: Any) -> str:
+        if voice and str(voice).strip() and str(voice).strip().lower() != "auto":
+            return str(voice).strip().lower()
+        selected_fn = getattr(tts, "selected_filename", None)
+        if callable(selected_fn):
+            try:
+                return str(selected_fn(lang, engine=engine) or "").strip().lower()
+            except TypeError:
+                return str(selected_fn(lang) or "").strip().lower()
+        return ""
 
     def _synthesize_wav(
         text: str, *, lang: str, engine: str, voice: Any = None
@@ -100,14 +132,28 @@ def build_speech_app(
                 dur = float(tts.synthesize(text, lang, out_path, engine=engine))
             return out_path.read_bytes(), dur
 
-    def _wav_response(wav_bytes: bytes, *, duration: float, lang: str, engine: str) -> Response:
+    def _wav_response(
+        wav_bytes: bytes,
+        *,
+        duration: float,
+        lang: str,
+        engine: str,
+        cache_status: str = "miss",
+        streaming: bool = False,
+    ) -> Response:
+        sr, ch, sw = _wav_metadata(wav_bytes)
         return Response(
             content=wav_bytes,
             media_type="audio/wav",
             headers={
                 "X-Audio-Duration": f"{duration:.4f}",
+                "X-Audio-Sample-Rate": str(sr),
+                "X-Audio-Channels": str(ch),
+                "X-Audio-Sample-Width": str(sw),
                 "X-Detected-Language": lang,
                 "X-Tts-Engine": engine,
+                "X-Audio-Cache": cache_status,
+                "X-Audio-Streaming": "true" if streaming else "false",
                 "Cache-Control": "no-store",
             },
         )
@@ -131,6 +177,10 @@ def build_speech_app(
                     "engine": engine,
                     "label": engine_info(engine).label,
                     "languages": list(engine_languages(engine)),
+                    "supports_streaming": engine_supports_streaming(engine),
+                    "supports_streaming_by_engine": {
+                        eid: engine_supports_streaming(eid) for eid in tts_engine_ids()
+                    },
                     "missing_modules": list(missing_engine_modules(engine)),
                     "missing_modules_by_engine": {
                         eid: list(missing_engine_modules(eid)) for eid in tts_engine_ids()
@@ -289,6 +339,17 @@ def build_speech_app(
                 headers={"X-Skipped-Reason": f"unsupported-language:{lang}"},
             )
 
+        cache_key = (clean, lang, engine, _resolve_tts_voice_key(lang, engine, voice))
+        cached = audio_cache.get(cache_key)
+        if cached is not None:
+            return _wav_response(
+                cached.wav_bytes,
+                duration=cached.duration,
+                lang=cached.language,
+                engine=cached.engine,
+                cache_status="hit",
+            )
+
         try:
             wav_bytes, duration = await anyio.to_thread.run_sync(
                 lambda: _synthesize_wav(clean, lang=lang, engine=engine, voice=voice)
@@ -298,7 +359,190 @@ def build_speech_app(
         except Exception as exc:
             return JSONResponse({"error": f"Speech synthesis failed: {exc}"}, status_code=500)
 
-        return _wav_response(wav_bytes, duration=duration, lang=lang, engine=engine)
+        sr, ch, sw = _wav_metadata(wav_bytes)
+        audio_cache.put(
+            cache_key,
+            CachedAudio(
+                wav_bytes=wav_bytes,
+                duration=duration,
+                language=lang,
+                engine=engine,
+                sample_rate=sr,
+                channels=ch,
+                sample_width=sw,
+            ),
+        )
+        return _wav_response(
+            wav_bytes, duration=duration, lang=lang, engine=engine, cache_status="miss"
+        )
+
+    async def synthesize_stream(request: Request) -> Response:
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        if not isinstance(payload, dict):
+            return JSONResponse({"error": "Expected JSON object"}, status_code=400)
+
+        raw_text = str(payload.get("text") or "").strip()
+        if not raw_text:
+            return JSONResponse({"error": "text is required"}, status_code=400)
+        strip_md = bool(payload.get("strip_markdown", True))
+        clean = strip_markdown_for_speech(raw_text) if strip_md else raw_text
+        if not clean:
+            return Response(status_code=204)
+
+        engine = normalize_engine_id(payload.get("engine") or getattr(tts, "engine", tts_engine))
+        supported = engine_languages(engine)
+        voice = payload.get("voice")
+        explicit_lang = str(payload.get("language") or "").strip().lower()
+        fallback_lang = str(payload.get("fallback_language") or "en").strip().lower()
+
+        if explicit_lang and explicit_lang != "auto":
+            lang = normalize_language(explicit_lang)
+        else:
+            detected = detect_text_language(clean)
+            if detected is not None:
+                lang = detected
+            else:
+                try:
+                    lang = normalize_language(fallback_lang)
+                except ValueError:
+                    lang = "en"
+
+        if supported and lang not in supported:
+            return Response(
+                status_code=204,
+                headers={"X-Skipped-Reason": f"unsupported-language:{lang}"},
+            )
+
+        cache_key = (clean, lang, engine, _resolve_tts_voice_key(lang, engine, voice))
+        cached = audio_cache.get(cache_key)
+        if cached is not None:
+            return _wav_response(
+                cached.wav_bytes,
+                duration=cached.duration,
+                lang=cached.language,
+                engine=cached.engine,
+                cache_status="hit",
+            )
+
+        can_stream = engine_supports_streaming(engine) and callable(
+            getattr(tts, "synthesize_stream", None)
+        )
+        if not can_stream:
+            try:
+                wav_bytes, duration = await anyio.to_thread.run_sync(
+                    lambda: _synthesize_wav(clean, lang=lang, engine=engine, voice=voice)
+                )
+            except (VoiceMissingError, TtsDependencyMissingError) as exc:
+                return JSONResponse(
+                    {"error": str(exc), "code": "voice_unavailable"}, status_code=422
+                )
+            except Exception as exc:
+                return JSONResponse({"error": f"Speech synthesis failed: {exc}"}, status_code=500)
+
+            sr, ch, sw = _wav_metadata(wav_bytes)
+            audio_cache.put(
+                cache_key,
+                CachedAudio(
+                    wav_bytes=wav_bytes,
+                    duration=duration,
+                    language=lang,
+                    engine=engine,
+                    sample_rate=sr,
+                    channels=ch,
+                    sample_width=sw,
+                ),
+            )
+            return _wav_response(
+                wav_bytes,
+                duration=duration,
+                lang=lang,
+                engine=engine,
+                cache_status="miss",
+                streaming=False,
+            )
+
+        segments = split_text_for_streaming_tts(raw_text, strip_markdown=strip_md)
+        if not segments:
+            return Response(status_code=204)
+
+        pcm_stream = TtsPcmStream(
+            speaker=tts,
+            tts_lock=tts_lock,
+            segments=segments,
+            lang=lang,
+            engine=engine,
+            voice=voice,
+        )
+        try:
+            first_chunk = await anyio.to_thread.run_sync(pcm_stream.start)
+        except (VoiceMissingError, TtsDependencyMissingError) as exc:
+            pcm_stream.cancel()
+            return JSONResponse({"error": str(exc), "code": "voice_unavailable"}, status_code=422)
+        except Exception as exc:
+            pcm_stream.cancel()
+            return JSONResponse({"error": f"Speech synthesis failed: {exc}"}, status_code=500)
+
+        if first_chunk is None:
+            return Response(status_code=204)
+
+        first_pcm, sample_rate, channels, sample_width = first_chunk
+
+        async def _body_gen():
+            from local_speech_server.tts.wav import build_wav_bytes
+
+            collected = bytearray(first_pcm)
+            completed = False
+            try:
+                yield first_pcm
+                while True:
+                    chunk = await anyio.to_thread.run_sync(pcm_stream.next_chunk)
+                    if chunk is None:
+                        completed = True
+                        break
+                    pcm_bytes = chunk[0]
+                    if pcm_bytes:
+                        collected.extend(pcm_bytes)
+                        yield pcm_bytes
+            finally:
+                if not completed:
+                    pcm_stream.cancel()
+            if completed and collected:
+                frame_rate_bytes = max(1, sample_rate * channels * sample_width)
+                audio_cache.put(
+                    cache_key,
+                    CachedAudio(
+                        wav_bytes=build_wav_bytes(
+                            bytes(collected),
+                            sample_rate,
+                            channels=channels,
+                            sample_width=sample_width,
+                        ),
+                        duration=len(collected) / frame_rate_bytes,
+                        language=lang,
+                        engine=engine,
+                        sample_rate=sample_rate,
+                        channels=channels,
+                        sample_width=sample_width,
+                    ),
+                )
+
+        return StreamingResponse(
+            _body_gen(),
+            media_type="audio/pcm",
+            headers={
+                "X-Audio-Sample-Rate": str(sample_rate),
+                "X-Audio-Channels": str(channels),
+                "X-Audio-Sample-Width": str(sample_width),
+                "X-Detected-Language": lang,
+                "X-Tts-Engine": engine,
+                "X-Audio-Cache": "miss",
+                "X-Audio-Streaming": "true",
+                "Cache-Control": "no-store",
+            },
+        )
 
     async def tts_plan(request: Request) -> Response:
         try:
@@ -371,6 +615,7 @@ def build_speech_app(
             Route("/v1/status", readyz, methods=["GET"]),
             Route("/v1/stt/transcribe", transcribe, methods=["POST"]),
             Route("/v1/tts/synthesize", synthesize, methods=["POST"]),
+            Route("/v1/tts/stream", synthesize_stream, methods=["POST"]),
             Route("/v1/tts/plan", tts_plan, methods=["POST"]),
             Route("/v1/tts/test", tts_test, methods=["POST"]),
         ]

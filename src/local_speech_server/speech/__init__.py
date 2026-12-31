@@ -11,6 +11,7 @@ from local_speech_server.speech.text import (
     SentenceSplitter,
     detect_text_language,
     normalize_language,
+    split_text_for_streaming_tts,
     strip_markdown_for_speech,
 )
 from local_speech_server.speech.tinyasr import (
@@ -50,6 +51,7 @@ __all__ = [
     "ensure_tinyasr_library",
     "is_tinyasr_model",
     "normalize_language",
+    "split_text_for_streaming_tts",
     "strip_markdown_for_speech",
     "whisper_model_names",
 ]

@@ -149,6 +149,22 @@ class HttpSpeaker:
             return {str(v).lower() for v in raw if isinstance(v, str) and v}
         return None
 
+    def supports_streaming(self, engine: str | None = None) -> bool:
+        """Return True if the remote speech server reports streaming support for ``engine``."""
+        wanted = normalize_engine_id(engine or self.engine)
+        tts = self._fetch_readyz_tts()
+        by_engine = tts.get("supports_streaming_by_engine")
+        if isinstance(by_engine, dict):
+            parsed = {
+                normalize_engine_id(str(k)): bool(v) for k, v in by_engine.items()
+            }
+            if wanted in parsed:
+                return parsed[wanted]
+        if isinstance(tts.get("engine"), str) and isinstance(tts.get("supports_streaming"), bool):
+            if normalize_engine_id(tts["engine"]) == wanted:
+                return bool(tts["supports_streaming"])
+        return False
+
     def set_transcriber(self, _transcriber: Any) -> None:
         return None
 
