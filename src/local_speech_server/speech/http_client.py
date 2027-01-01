@@ -255,6 +255,26 @@ class HttpSpeaker:
     def preload(self, engine: str | None = None) -> None:
         return None
 
+    def _resolve_selected_voice(
+        self,
+        lang: str,
+        active_engine: str,
+        voice: str | Path | None = None,
+    ) -> str | None:
+        if voice is not None:
+            selected_voice = normalize_voice_name(voice)
+            voice_lang = voice_language(selected_voice)
+            if voice_lang is not None and voice_lang != lang:
+                raise ValueError(
+                    f"voice {selected_voice!r} is a {voice_lang.upper()} voice and cannot "
+                    f"be selected for {lang.upper()} sentences"
+                )
+            return selected_voice
+        bank = BUILTIN_VOICE_BANKS.get(active_engine)
+        if bank is not None:
+            return self._builtin_voices[bank.engine_id].get(lang) or None
+        return self._voices.get(lang) or None
+
     def synthesize(
         self,
         text: str,
@@ -266,11 +286,7 @@ class HttpSpeaker:
     ) -> float:
         lang = normalize_language(language)
         active_engine = normalize_engine_id(engine or self.engine)
-        bank = BUILTIN_VOICE_BANKS.get(active_engine)
-        if bank is not None:
-            selected_voice = self._builtin_voices[bank.engine_id].get(lang) or None
-        else:
-            selected_voice = self._voices.get(lang) or None
+        selected_voice = self._resolve_selected_voice(lang, active_engine)
         raw, headers = _post_json(
             f"{self.endpoint}/v1/tts/synthesize",
             {
@@ -299,19 +315,7 @@ class HttpSpeaker:
         """Stream raw PCM chunks from the shared server's ``/v1/tts/stream``."""
         lang = normalize_language(language)
         active_engine = normalize_engine_id(engine or self.engine)
-        bank = BUILTIN_VOICE_BANKS.get(active_engine)
-        if voice is not None:
-            selected_voice: str | None = normalize_voice_name(voice)
-            voice_lang = voice_language(selected_voice)
-            if voice_lang is not None and voice_lang != lang:
-                raise ValueError(
-                    f"voice {selected_voice!r} is a {voice_lang.upper()} voice and cannot "
-                    f"be selected for {lang.upper()} sentences"
-                )
-        elif bank is not None:
-            selected_voice = self._builtin_voices[bank.engine_id].get(lang) or None
-        else:
-            selected_voice = self._voices.get(lang) or None
+        selected_voice = self._resolve_selected_voice(lang, active_engine, voice=voice)
         url = f"{self.endpoint}/v1/tts/stream"
         payload = {
             "text": text,

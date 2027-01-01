@@ -28,8 +28,9 @@ def host_header_allowed(
     host_header: str | None,
     *,
     allowed_hosts: Iterable[str] = (),
+    allow_single_label: bool = True,
 ) -> bool:
-    """Validate Host against loopback/IP literals, local service names, or explicit allowlist."""
+    """Validate Host against loopback/IP literals, optional local names, or explicit allowlist."""
     raw = str(host_header or "").strip().lower()
     if not raw:
         return False
@@ -55,7 +56,7 @@ def host_header_allowed(
         return True
     except ValueError:
         pass
-    if "." not in host:
+    if allow_single_label and "." not in host:
         # Single-label names (Docker service names, local hosts) are not public DNS names.
         return True
     wanted = {str(item or "").strip().lower().strip("[]").rstrip(".") for item in allowed_hosts}
