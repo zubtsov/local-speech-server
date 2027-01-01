@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+
+staged_py="$(git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMR -- 'src/' 'tests/' | grep -E '\.py$' || true)"
+if [ -z "$staged_py" ]; then
+  exit 0
+fi
+
+if ! command -v uv >/dev/null 2>&1; then
+  echo "pre-commit: uv not found on PATH; skipping ruff checks." >&2
+  exit 0
+fi
+
+old_ifs="$IFS"
+IFS='
+'
+set -f
+# shellcheck disable=SC2086
+set -- $staged_py
+set +f
+IFS="$old_ifs"
+
+status=0
+
+if ! uv run --no-sync ruff check "$@"; then
+  echo "pre-commit: ruff check failed. Fix with: uv run ruff check --fix src tests" >&2
+  status=1
+fi
+
+if ! uv run --no-sync ruff format --check "$@"; then
+  echo "pre-commit: ruff format check failed. Fix with: uv run ruff format src tests" >&2
+  status=1
+fi
+
+exit "$status"

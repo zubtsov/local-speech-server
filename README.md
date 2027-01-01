@@ -58,6 +58,12 @@ uv run ruff check src tests
 uv run ruff format --check src tests
 ```
 
+To enable the tracked pre-commit hook (runs `ruff check` and `ruff format --check` on staged Python files):
+
+```bash
+git config core.hooksPath .githooks
+```
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
