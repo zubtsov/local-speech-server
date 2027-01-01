@@ -441,6 +441,53 @@ def test_speaker_rejects_voice_for_wrong_language(tmp_path):
     assert speaker.selected_filename("en") == "en_GB-jarvis-high.onnx"
 
 
+def test_speaker_rejects_explicit_wrong_language_voice_before_loading(tmp_path):
+    loaded: list[str] = []
+    speaker = Speaker(tmp_path, voice_loader=lambda path: loaded.append(path.name) or FakeVoice())
+    with pytest.raises(ValueError, match="cannot be selected"):
+        speaker.synthesize(
+            "Hello.",
+            "en",
+            tmp_path / "out.wav",
+            voice="ru_RU-irina-medium",
+        )
+    assert loaded == []
+    with pytest.raises(ValueError, match="cannot be selected"):
+        list(speaker.synthesize_stream("Hello.", "en", voice="ru_RU-irina-medium"))
+    assert loaded == []
+
+
+def test_decode_wav_rejects_overlong_audio(tmp_path, monkeypatch):
+    pytest.importorskip("numpy")
+    from local_speech_server.speech import whisper as whisper_module
+
+    monkeypatch.setattr(whisper_module, "MAX_DECODED_AUDIO_SECONDS", 1)
+    path = tmp_path / "long.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(8000)
+        wav.writeframes(b"\x00\x00" * 16000)
+    with pytest.raises(ValueError, match="exceeds 1 second limit"):
+        whisper_module._decode_audio_wav(path)
+
+
+def test_decode_wav_accepts_high_sample_rate_within_duration_limit(tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    from local_speech_server.speech import whisper as whisper_module
+
+    monkeypatch.setattr(whisper_module, "MAX_DECODED_AUDIO_SECONDS", 2)
+    path = tmp_path / "high-rate.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(48000)
+        wav.writeframes(b"\x00\x00" * 72000)  # 1.5 s at 48 kHz
+    audio = whisper_module._decode_audio_wav(path)
+    assert np.allclose(audio, 0.0)
+    assert 23800 <= len(audio) <= 24200
+
+
 def test_piper_unpronounceable_text_yields_brief_silence(tmp_path):
     class SilentVoice:
         def synthesize(self, text):

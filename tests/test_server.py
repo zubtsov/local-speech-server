@@ -8,7 +8,7 @@ from pathlib import Path
 from starlette.testclient import TestClient
 
 from local_speech_server.speech.server import build_speech_app
-from local_speech_server.speech.whisper import Transcription
+from local_speech_server.speech.whisper import Transcriber, Transcription
 
 
 class _StubTranscriber:
@@ -38,7 +38,15 @@ class _StubSpeaker:
     def set_voice(self, lang: str, voice: str) -> None:
         pass
 
-    def synthesize(self, text: str, lang: str, out_path: Path, engine: str | None = None) -> float:
+    def synthesize(
+        self,
+        text: str,
+        lang: str,
+        out_path: Path,
+        voice: str | None = None,
+        *,
+        engine: str | None = None,
+    ) -> float:
         out_path.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
         return 0.42
 
@@ -52,6 +60,8 @@ def test_speech_server_endpoints(tmp_path):
     client = TestClient(app)
 
     assert client.get("/healthz").status_code == 200
+    assert client.get("/healthz", headers={"Host": "evil.example"}).status_code == 403
+    assert client.get("/healthz", headers={"Host": "local-speech-server:7900"}).status_code == 200
     ready = client.get("/readyz").json()
     assert ready["status"] == "ready"
     assert ready["stt"]["model"] == "small"
@@ -72,6 +82,15 @@ def test_speech_server_endpoints(tmp_path):
     assert res.status_code == 200
     assert res.json()["text"] == "Hello world"
 
+    weird_name = client.post(
+        "/v1/stt/transcribe",
+        json={
+            "audio_b64": base64.b64encode(b"fake-audio").decode("ascii"),
+            "filename": "..",
+        },
+    )
+    assert weird_name.status_code == 200
+
     # Multipart STT
     res_mp = client.post(
         "/v1/stt/transcribe",
@@ -90,6 +109,197 @@ def test_speech_server_endpoints(tmp_path):
     assert client.post("/v1/tts/test", json={"language": "de"}).status_code == 200
     plan = client.post("/v1/tts/plan", json={"text": "Hallo Welt"}).json()
     assert plan["tts_lang"] == "de"
+
+
+def test_server_rejects_oversized_tts_text_and_cross_origin_requests(tmp_path):
+    from local_speech_server.speech.text import MAX_TTS_TEXT_CHARS
+
+    app = build_speech_app(
+        voices_dir=tmp_path,
+        transcriber=_StubTranscriber(),
+        speaker=_StubSpeaker(tmp_path),
+    )
+    client = TestClient(app)
+    too_long = "Hello. " * (MAX_TTS_TEXT_CHARS // 7 + 2)
+    assert client.post("/v1/tts/synthesize", json={"text": too_long}).status_code == 413
+    assert client.post("/v1/tts/stream", json={"text": too_long}).status_code == 413
+    assert client.get("/healthz", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.get("/healthz", headers={"Origin": "null"}).status_code == 403
+    assert client.get("/healthz", headers={"Origin": "http://localhost:7860"}).status_code == 200
+
+
+def test_server_rejects_oversized_chunked_multipart_with_413(tmp_path, monkeypatch):
+    import local_speech_server.speech.server as server_mod
+
+    monkeypatch.setattr(server_mod, "_MAX_REQUEST_BODY_BYTES", 32)
+    app = build_speech_app(
+        voices_dir=tmp_path,
+        transcriber=_StubTranscriber(),
+        speaker=_StubSpeaker(tmp_path),
+    )
+    client = TestClient(app)
+
+    def body():
+        yield (
+            b'--b\r\nContent-Disposition: form-data; name="audio"; filename="a.webm"\r\n'
+            b"Content-Type: audio/webm\r\n\r\n"
+        )
+        yield b"x" * 64
+        yield b"\r\n--b--\r\n"
+
+    response = client.post(
+        "/v1/stt/transcribe",
+        content=body(),
+        headers={"content-type": "multipart/form-data; boundary=b"},
+    )
+    assert response.status_code == 413
+
+
+def test_transcribe_canonicalizes_model_casing_and_keeps_shared_state(tmp_path):
+    transcriber = _StubTranscriber()
+    app = build_speech_app(
+        voices_dir=tmp_path,
+        transcriber=transcriber,
+        speaker=_StubSpeaker(tmp_path),
+    )
+    client = TestClient(app)
+    audio = base64.b64encode(b"fake-audio").decode("ascii")
+    first = client.post("/v1/stt/transcribe", json={"audio_b64": audio, "model": "SMALL"})
+    assert first.status_code == 200
+    assert transcriber.model_name == "small"
+    follow_up = client.post("/v1/stt/transcribe", json={"audio_b64": audio})
+    assert follow_up.status_code == 200
+    assert transcriber.model_name == "small"
+
+
+def test_transcribe_maps_decoder_value_error_to_400(tmp_path):
+    class _BadAudioTranscriber(_StubTranscriber):
+        def transcribe(self, path: str, language: str | None = None) -> Transcription:
+            raise ValueError("audio exceeds 120 second limit")
+
+    app = build_speech_app(
+        voices_dir=tmp_path,
+        transcriber=_BadAudioTranscriber(),
+        speaker=_StubSpeaker(tmp_path),
+    )
+    response = TestClient(app).post(
+        "/v1/stt/transcribe",
+        json={"audio_b64": base64.b64encode(b"fake-audio").decode("ascii")},
+    )
+    assert response.status_code == 400
+    assert "120 second limit" in response.json()["error"]
+
+
+def test_http_speaker_streams_pcm_from_server(monkeypatch, tmp_path):
+    import urllib.request
+
+    from local_speech_server.speech.http_client import HttpSpeaker
+
+    class _FakeResponse:
+        headers = {
+            "Content-Type": "audio/pcm",
+            "X-Audio-Sample-Rate": "22050",
+            "X-Audio-Channels": "1",
+            "X-Audio-Sample-Width": "2",
+        }
+
+        def __init__(self):
+            self.chunks = [b"ab", b"cd", b""]
+
+        def read(self, _size=-1):
+            return self.chunks.pop(0)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        assert req.full_url.endswith("/v1/tts/stream")
+        return _FakeResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    speaker = HttpSpeaker("http://127.0.0.1:7900", tmp_path, engine="piper")
+    assert list(speaker.synthesize_stream("Hello", "en")) == [
+        (b"ab", 22050, 1, 2),
+        (b"cd", 22050, 1, 2),
+    ]
+
+
+def test_http_speaker_stream_handles_204_and_cached_wav(monkeypatch, tmp_path):
+    import io
+    import urllib.request
+    import wave
+
+    from local_speech_server.speech.http_client import HttpSpeaker
+
+    wav_buf = io.BytesIO()
+    with wave.open(wav_buf, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(22050)
+        wav.writeframes(b"\x01\x00" * 10)
+    wav_bytes = wav_buf.getvalue()
+
+    class _Resp:
+        def __init__(self, status, headers, body=b""):
+            self.status = status
+            self.headers = headers
+            self._body = body
+
+        def read(self, _size=-1):
+            data, self._body = self._body, b""
+            return data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    responses = [
+        _Resp(204, {}),
+        _Resp(200, {"Content-Type": "audio/wav"}, wav_bytes),
+    ]
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_a, **_k: responses.pop(0))
+    speaker = HttpSpeaker("http://127.0.0.1:7900", tmp_path, engine="piper")
+    assert list(speaker.synthesize_stream("Empty", "en")) == []
+    chunks = list(speaker.synthesize_stream("Cached", "en"))
+    assert len(chunks) == 1
+    assert chunks[0][1:] == (22050, 1, 2)
+    assert chunks[0][0] == b"\x01\x00" * 10
+
+
+def test_tts_stream_overflow_does_not_block_holding_tts_lock(monkeypatch):
+    import threading
+
+    import pytest
+
+    from local_speech_server.speech import streaming as streaming_mod
+
+    monkeypatch.setattr(streaming_mod, "MAX_QUEUED_PCM_BYTES", 10)
+
+    class _HugeSpeaker:
+        def synthesize_stream(self, text, language, voice=None, engine=None):
+            yield b"123456", 22050, 1, 2
+            yield b"123456", 22050, 1, 2
+            yield b"123456", 22050, 1, 2
+
+    lock = threading.Lock()
+    stream = streaming_mod.TtsPcmStream(
+        speaker=_HugeSpeaker(),
+        tts_lock=lock,
+        segments=["Hi"],
+        lang="en",
+        engine="piper",
+    )
+    assert stream.start() is not None
+    with pytest.raises(RuntimeError, match="buffered audio limit"):
+        while stream.next_chunk() is not None:
+            pass
+    assert lock.acquire(timeout=1.0), "producer must release the TTS lock on overflow"
+    lock.release()
 
 
 def test_http_speaker_missing_engine_modules(monkeypatch, tmp_path):
@@ -202,7 +412,15 @@ class _StreamingStubSpeaker:
     def selected_filename(self, lang: str, engine: str | None = None) -> str:
         return self.voice
 
-    def synthesize(self, text: str, lang: str, out_path: Path, engine: str | None = None) -> float:
+    def synthesize(
+        self,
+        text: str,
+        lang: str,
+        out_path: Path,
+        voice: str | None = None,
+        *,
+        engine: str | None = None,
+    ) -> float:
         import wave
 
         self.calls.append(f"wav:{text}")
@@ -397,6 +615,316 @@ def test_speaker_synthesize_stream_piper_and_kartoffel(tmp_path):
     assert k_chunks[0][1:] == (24000, 1, 2)
     assert len(k_chunks[0][0]) == 6
     assert len(k_chunks[1][0]) == 4
+
+
+def test_server_rejects_oversized_audio_and_invalid_tts_test(tmp_path, monkeypatch):
+    import local_speech_server.speech.server as server_mod
+
+    monkeypatch.setattr(server_mod, "_MAX_AUDIO_UPLOAD_BYTES", 8)
+    app = build_speech_app(
+        voices_dir=tmp_path,
+        transcriber=_StubTranscriber(),
+        speaker=_StubSpeaker(tmp_path),
+    )
+    client = TestClient(app)
+
+    payload = base64.b64encode(b"123456789").decode("ascii")
+    json_res = client.post("/v1/stt/transcribe", json={"audio_b64": payload})
+    assert json_res.status_code == 413
+    mp_res = client.post(
+        "/v1/stt/transcribe",
+        files={"audio": ("clip.webm", b"123456789", "audio/webm")},
+    )
+    assert mp_res.status_code == 413
+
+    bad_json = client.post(
+        "/v1/tts/test",
+        content=b"not-json",
+        headers={"content-type": "application/json"},
+    )
+    assert bad_json.status_code == 400
+    assert client.post("/v1/tts/test", json=["bad"]).status_code == 400
+    assert (
+        client.post(
+            "/v1/tts/test",
+            content=b"{}",
+            headers={"content-type": "text/plain"},
+        ).status_code
+        == 415
+    )
+
+
+def test_http_speaker_validates_voices_and_preserves_http_errors(tmp_path, monkeypatch):
+    import io
+    import json
+    import urllib.error
+    import urllib.request
+
+    import pytest
+
+    from local_speech_server.speech.http_client import (
+        HttpSpeaker,
+        SpeechServerError,
+        _post_json,
+    )
+
+    piper = HttpSpeaker("http://127.0.0.1:7900", tmp_path, engine="piper")
+    assert piper.set_voice("en", "en_US-amy-medium") == "en_US-amy-medium.onnx"
+    with pytest.raises(ValueError, match="cannot be selected"):
+        piper.set_voice("en", "ru_RU-irina-medium")
+
+    kartoffel = HttpSpeaker("http://127.0.0.1:7900", tmp_path, engine="kartoffel-nano")
+    assert kartoffel.set_voice("de", "M10") == "m10"
+    with pytest.raises(ValueError, match="has no EN voice"):
+        kartoffel.set_voice("en", "m10")
+    with pytest.raises(ValueError, match="unknown"):
+        kartoffel.set_voice("de", "x99")
+
+    body = json.dumps({"error": "No EN voice", "code": "voice_unavailable"}).encode()
+
+    def fake_urlopen(_req, timeout=0):
+        raise urllib.error.HTTPError(
+            "http://127.0.0.1:7900/v1/tts/synthesize",
+            422,
+            "Unprocessable Entity",
+            {},
+            io.BytesIO(body),
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(SpeechServerError) as excinfo:
+        _post_json("http://127.0.0.1:7900/v1/tts/synthesize", {})
+    assert excinfo.value.status_code == 422
+    assert excinfo.value.code == "voice_unavailable"
+    assert "No EN voice" in str(excinfo.value)
+
+
+def test_server_rejects_oversized_request_body_and_bad_multipart(tmp_path, monkeypatch):
+    import local_speech_server.speech.server as server_mod
+
+    app = build_speech_app(
+        voices_dir=tmp_path,
+        transcriber=_StubTranscriber(),
+        speaker=_StubSpeaker(tmp_path),
+    )
+    client = TestClient(app)
+    bad_multipart = client.post(
+        "/v1/stt/transcribe",
+        content=b"not a multipart body",
+        headers={"content-type": "multipart/form-data; boundary=xyz"},
+    )
+    assert bad_multipart.status_code == 400
+
+    monkeypatch.setattr(server_mod, "_MAX_REQUEST_BODY_BYTES", 32)
+    too_large = client.post(
+        "/v1/tts/test",
+        content=b'{"language":"en","padding":"' + b"x" * 64 + b'"}',
+        headers={"content-type": "application/json"},
+    )
+    assert too_large.status_code == 413
+
+
+def test_preload_warmups_call_model_loaders(tmp_path):
+    from local_speech_server.speech.speaker import Speaker
+
+    loaded: list[str] = []
+
+    class _FakeVoice:
+        def synthesize(self, text):
+            yield type(
+                "Chunk",
+                (),
+                {
+                    "audio_int16_bytes": b"\x01\x00",
+                    "sample_rate": 22050,
+                    "sample_channels": 1,
+                    "sample_width": 2,
+                },
+            )()
+
+    speaker = Speaker(
+        tmp_path,
+        engine="piper",
+        voice_loader=lambda path: loaded.append(path.name) or _FakeVoice(),
+    )
+    speaker.preload("piper")
+    assert "en_GB-jarvis-high.onnx" in loaded
+
+    class _FakeWhisperModel:
+        pass
+
+    transcriber = Transcriber(
+        model_name="small",
+        model_factory=lambda name, *, device, compute_type: _FakeWhisperModel(),
+    )
+    transcriber.preload()
+    assert transcriber.is_loaded is True
+
+
+def test_transcribe_rejects_unknown_stt_model(tmp_path):
+    transcriber = _StubTranscriber()
+    app = build_speech_app(
+        voices_dir=tmp_path,
+        transcriber=transcriber,
+        speaker=_StubSpeaker(tmp_path),
+    )
+    client = TestClient(app)
+    res = client.post(
+        "/v1/stt/transcribe",
+        json={
+            "audio_b64": base64.b64encode(b"fake-audio").decode("ascii"),
+            "model": "untrusted/remote-model",
+        },
+    )
+    assert res.status_code == 400
+    assert transcriber.model_name == "small"
+
+
+def test_explicit_voice_does_not_leak_into_subsequent_requests(tmp_path):
+    import io
+    import wave
+
+    class _VoiceSpeaker:
+        def __init__(self) -> None:
+            self.voices_dir = tmp_path
+            self.engine = "piper"
+            self.calls: list[str | None] = []
+            self.engines: list[str | None] = []
+
+        def set_engine(self, engine: str) -> None:
+            raise AssertionError("requests must not mutate the shared engine selection")
+
+        def synthesize(
+            self,
+            text: str,
+            lang: str,
+            out_path: Path,
+            voice: str | None = None,
+            *,
+            engine: str | None = None,
+        ) -> float:
+            self.calls.append(voice)
+            self.engines.append(engine)
+            if voice == "bad.onnx":
+                raise ValueError("unknown voice")
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(22050)
+                wav.writeframes(b"\x01\x00" * 100)
+            out_path.write_bytes(buf.getvalue())
+            return 100 / 22050
+
+    speaker = _VoiceSpeaker()
+    app = build_speech_app(
+        voices_dir=tmp_path,
+        transcriber=_StubTranscriber(),
+        speaker=speaker,
+    )
+    client = TestClient(app)
+
+    explicit = client.post(
+        "/v1/tts/synthesize",
+        json={"text": "One.", "language": "en", "voice": "custom.onnx"},
+    )
+    assert explicit.status_code == 200
+    assert speaker.calls[-1] == "custom.onnx"
+
+    auto = client.post("/v1/tts/synthesize", json={"text": "One.", "language": "en"})
+    assert auto.status_code == 200
+    assert speaker.calls[-1] is None
+    assert len(speaker.calls) == 2
+
+    auto_hit = client.post(
+        "/v1/tts/synthesize",
+        json={"text": "One.", "language": "en", "voice": "auto"},
+    )
+    assert auto_hit.headers["x-audio-cache"] == "hit"
+    assert len(speaker.calls) == 2
+
+    german = client.post(
+        "/v1/tts/synthesize",
+        json={"text": "Hallo.", "language": "de", "engine": "kartoffel-nano"},
+    )
+    assert german.status_code == 200
+    assert speaker.engines[-1] == "kartoffel-nano"
+    assert speaker.engine == "piper"
+
+    bad = client.post(
+        "/v1/tts/synthesize",
+        json={"text": "Two.", "language": "en", "voice": "bad.onnx"},
+    )
+    assert bad.status_code == 422
+
+
+def test_tts_pcm_stream_normalizes_auto_voice_without_mutating_speaker():
+    import threading
+
+    from local_speech_server.speech.streaming import TtsPcmStream
+
+    class _RecorderSpeaker:
+        def __init__(self) -> None:
+            self.voices: list[str | None] = []
+
+        def set_voice(self, *_args: object) -> None:
+            raise AssertionError("streaming must not mutate the shared voice selection")
+
+        def synthesize_stream(
+            self,
+            text: str,
+            language: str,
+            voice: str | None = None,
+            engine: str | None = None,
+        ):
+            self.voices.append(voice)
+            yield b"\x01\x00", 22050, 1, 2
+
+    for requested, expected in (("auto", None), (None, None), ("custom.onnx", "custom.onnx")):
+        speaker = _RecorderSpeaker()
+        stream = TtsPcmStream(
+            speaker=speaker,
+            tts_lock=threading.Lock(),
+            segments=["Hi"],
+            lang="en",
+            engine="piper",
+            voice=requested,
+        )
+        assert stream.start() == (b"\x01\x00", 22050, 1, 2)
+        assert stream.next_chunk() is None
+        assert speaker.voices == [expected]
+
+
+def test_tts_pcm_stream_producer_releases_tts_lock_without_slow_consumer():
+    import threading
+    import time
+
+    from local_speech_server.speech.streaming import TtsPcmStream
+
+    class _ManyChunksSpeaker:
+        def synthesize_stream(self, text, language, voice=None, engine=None):
+            for _ in range(50):
+                yield b"\x01\x00", 22050, 1, 2
+
+    lock = threading.Lock()
+    stream = TtsPcmStream(
+        speaker=_ManyChunksSpeaker(),
+        tts_lock=lock,
+        segments=["Hi"],
+        lang="en",
+        engine="piper",
+    )
+    assert stream.start() is not None
+    deadline = time.monotonic() + 2.0
+    acquired = False
+    while time.monotonic() < deadline:
+        if lock.acquire(blocking=False):
+            lock.release()
+            acquired = True
+            break
+        time.sleep(0.01)
+    assert acquired, "producer held the TTS lock while consumer was not draining"
+    stream.cancel()
 
 
 def test_split_text_for_streaming_tts_handles_lines_and_long_clauses():

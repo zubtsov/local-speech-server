@@ -28,7 +28,7 @@ from local_speech_server.tts.builtin_voices import (
     BUILTIN_VOICE_BANKS,
     BuiltinVoiceBank,
 )
-from local_speech_server.tts.engines import normalize_engine_id
+from local_speech_server.tts.engines import engine_languages, normalize_engine_id
 from local_speech_server.tts.loaders import load_kartoffel_model
 from local_speech_server.tts.wav import samples_to_pcm16_bytes, write_pcm16_wav
 from local_speech_server.voices import (
@@ -285,6 +285,15 @@ class Speaker:
             return
         self._ensure_piper_loaded(target_engine, lang, voice)
 
+    def preload(self, engine: str | None = None) -> None:
+        """Warm the default voices for an engine in the background."""
+        target_engine = self._engine() if engine is None else normalize_engine_id(engine)
+        for language in engine_languages(target_engine):
+            try:
+                self.ensure_loaded(language, engine=target_engine)
+            except Exception:
+                logger.debug("TTS preload failed for %s/%s", target_engine, language, exc_info=True)
+
     def _ensure_builtin_loaded(self, bank: BuiltinVoiceBank, lang: str) -> Any:
         if lang not in bank.languages:
             raise VoiceMissingError(self._builtin_unsupported_message(bank, lang))
@@ -323,6 +332,12 @@ class Speaker:
             if voice is not None
             else self._selected_filename_for(engine, lang)
         )
+        voice_lang = voice_language(filename)
+        if voice_lang is not None and voice_lang != lang:
+            raise ValueError(
+                f"voice {filename!r} is a {voice_lang.upper()} voice and cannot "
+                f"be selected for {lang.upper()} sentences"
+            )
         cache_key, model_path, config_path = self._resolve_piper_voice(filename)
         with self._lock:
             if cache_key in self._voices:

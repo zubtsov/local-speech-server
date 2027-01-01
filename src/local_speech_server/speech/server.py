@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 import io
+import json
 import os
 import tempfile
 import threading
@@ -17,25 +18,29 @@ import time
 import wave
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import anyio
 
 from local_speech_server.core.audio_store import (
     DEFAULT_AUDIO_CACHE_MAX_ENTRIES,
+    DEFAULT_AUDIO_CACHE_MAX_ITEM_BYTES,
     AudioLruCache,
     CachedAudio,
 )
 from local_speech_server.dialogue import parse_new_session_command, plan_reply_language
 from local_speech_server.languages import normalize_language
-from local_speech_server.paths import default_voices_dir, is_loopback_host
+from local_speech_server.paths import default_voices_dir, host_header_allowed, is_loopback_host
 from local_speech_server.speech.speaker import Speaker, VoiceMissingError
 from local_speech_server.speech.streaming import TtsPcmStream
 from local_speech_server.speech.text import (
+    MAX_TTS_TEXT_CHARS,
     detect_text_language,
     split_text_for_streaming_tts,
     strip_markdown_for_speech,
 )
-from local_speech_server.speech.whisper import Transcriber
+from local_speech_server.speech.tinyasr import is_tinyasr_model
+from local_speech_server.speech.whisper import WHISPER_MODELS, Transcriber
 from local_speech_server.tts.engines import (
     engine_info,
     engine_languages,
@@ -62,6 +67,56 @@ VOICE_TEST_SAMPLES: dict[str, str] = {
 }
 
 _MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB defensive upload cap
+_MAX_JSON_BODY_BYTES = 1024 * 1024  # 1 MiB defensive JSON cap for TTS/planning endpoints
+_MAX_REQUEST_BODY_BYTES = (_MAX_AUDIO_UPLOAD_BYTES * 4 // 3) + 2 * 1024 * 1024
+
+
+class _RequestBodyTooLarge(BaseException):
+    """Bypass Starlette's ``except Exception`` error middleware so the outer
+    ASGI wrapper can return a clean 413 instead of a 500 + re-raise."""
+
+    pass
+
+
+_BUILTIN_WHISPER_MODELS = frozenset(info.name for info in WHISPER_MODELS)
+
+
+def _canonical_stt_model(model_name: str, *, initial_model: str | None) -> str | None:
+    """Return the canonical allowed model name, or ``None`` when disallowed."""
+    cleaned = model_name.strip()
+    if not cleaned:
+        return ""
+    if is_tinyasr_model(cleaned):
+        return "tinyasr"
+    if initial_model and cleaned.lower() == str(initial_model).strip().lower():
+        return str(initial_model).strip()
+    lower = cleaned.lower()
+    if lower in _BUILTIN_WHISPER_MODELS:
+        return lower
+    return None
+
+
+def _parse_bool(value: Any, *, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text in ("0", "false", "no", "off", ""):
+            return False
+    return bool(value)
+
+
+def _safe_upload_filename(raw: Any, default: str) -> str:
+    name = Path(str(raw or "").replace("\\", "/")).name
+    if not name or name in (".", "..") or "\x00" in name:
+        return default
+    return name
 
 
 def build_speech_app(
@@ -81,6 +136,19 @@ def build_speech_app(
     from starlette.responses import JSONResponse, Response, StreamingResponse
     from starlette.routing import Route
 
+    class _PcmStreamingResponse(StreamingResponse):
+        """Cancel the producer even if the body iterator is never entered."""
+
+        def __init__(self, *args: Any, pcm_stream: TtsPcmStream, **kwargs: Any) -> None:
+            self._pcm_stream = pcm_stream
+            super().__init__(*args, **kwargs)
+
+        async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                self._pcm_stream.cancel()
+
     resolved_voices = Path(voices_dir) if voices_dir is not None else default_voices_dir()
     stt = transcriber or Transcriber(
         model_name=stt_model,
@@ -97,6 +165,61 @@ def build_speech_app(
     tts_lock = threading.Lock()
     audio_cache = AudioLruCache(max_entries=DEFAULT_AUDIO_CACHE_MAX_ENTRIES)
     started = time.monotonic()
+    initial_stt_model = getattr(stt, "model_name", stt_model)
+    max_json_body = (_MAX_AUDIO_UPLOAD_BYTES * 4 // 3) + 1024 * 1024
+
+    def _content_length_exceeds(request: Request, limit: int) -> bool:
+        raw = request.headers.get("content-length")
+        if not raw:
+            return False
+        try:
+            return int(raw) > limit
+        except ValueError:
+            return False
+
+    async def _read_limited_body(request: Request, limit: int) -> bytes | None:
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > limit:
+                return None
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    def _audio_too_large() -> JSONResponse:
+        return JSONResponse({"error": "Audio recording exceeds 50 MiB limit"}, status_code=413)
+
+    def _is_json_content_type(request: Request) -> bool:
+        content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        return content_type == "application/json" or (
+            content_type.startswith("application/") and content_type.endswith("+json")
+        )
+
+    async def _read_json_object(
+        request: Request,
+        *,
+        max_bytes: int = _MAX_JSON_BODY_BYTES,
+        too_large_message: str = "Request body too large",
+    ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+        if not _is_json_content_type(request):
+            return None, JSONResponse(
+                {"error": "Content-Type must be application/json"}, status_code=415
+            )
+        if _content_length_exceeds(request, max_bytes):
+            return None, JSONResponse({"error": too_large_message}, status_code=413)
+        raw = await _read_limited_body(request, max_bytes)
+        if raw is None:
+            return None, JSONResponse({"error": too_large_message}, status_code=413)
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            return None, JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        if not isinstance(payload, dict):
+            return None, JSONResponse({"error": "Expected JSON object"}, status_code=400)
+        return payload, None
 
     def _wav_metadata(wav_bytes: bytes) -> tuple[int, int, int]:
         try:
@@ -121,15 +244,15 @@ def build_speech_app(
     ) -> tuple[bytes, float]:
         with tempfile.TemporaryDirectory(prefix="lss-tts-") as tmp:
             out_path = Path(tmp) / "out.wav"
+            voice_text = str(voice or "").strip()
+            explicit_voice = None if not voice_text or voice_text.lower() == "auto" else voice_text
             with tts_lock:
-                if hasattr(tts, "set_engine"):
-                    tts.set_engine(engine)
-                if voice and voice != "auto" and hasattr(tts, "set_voice"):
-                    try:
-                        tts.set_voice(lang, str(voice))
-                    except ValueError:
-                        pass
-                dur = float(tts.synthesize(text, lang, out_path, engine=engine))
+                if explicit_voice is None:
+                    dur = float(tts.synthesize(text, lang, out_path, engine=engine))
+                else:
+                    dur = float(
+                        tts.synthesize(text, lang, out_path, voice=explicit_voice, engine=engine)
+                    )
             return out_path.read_bytes(), dur
 
     def _wav_response(
@@ -206,13 +329,20 @@ def build_speech_app(
         speak_flag = True
 
         if "multipart/form-data" in content_type:
-            form = await request.form()
+            if _content_length_exceeds(request, _MAX_AUDIO_UPLOAD_BYTES + 1024 * 1024):
+                return _audio_too_large()
+            try:
+                form = await request.form()
+            except _RequestBodyTooLarge:
+                raise
+            except Exception:
+                return JSONResponse({"error": "Invalid multipart form"}, status_code=400)
             upload = form.get("audio")
             if upload is None or not hasattr(upload, "read"):
                 return JSONResponse({"error": "Missing 'audio' file field"}, status_code=400)
-            audio_bytes = await upload.read()
+            audio_bytes = await upload.read(_MAX_AUDIO_UPLOAD_BYTES + 1)
             if getattr(upload, "filename", None):
-                filename = Path(str(upload.filename)).name or filename
+                filename = _safe_upload_filename(upload.filename, filename)
             model = str(form.get("model") or "").strip()
             raw_lang = str(form.get("language") or "").strip()
             language = None if raw_lang in ("", "auto") else raw_lang
@@ -221,19 +351,21 @@ def build_speech_app(
             if form.get("speak") is not None:
                 speak_flag = str(form.get("speak")).lower() in ("1", "true", "yes", "on")
         else:
-            try:
-                payload = await request.json()
-            except Exception:
-                return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
-            if not isinstance(payload, dict):
-                return JSONResponse({"error": "Expected JSON object"}, status_code=400)
+            payload, err = await _read_json_object(
+                request,
+                max_bytes=max_json_body,
+                too_large_message="Audio recording exceeds 50 MiB limit",
+            )
+            if err is not None:
+                return err
+            assert payload is not None
             model = str(payload.get("model") or "").strip()
             raw_lang = str(payload.get("language") or "").strip()
             language = None if raw_lang in ("", "auto") else raw_lang
-            filename = Path(str(payload.get("filename") or "recording.wav")).name
+            filename = _safe_upload_filename(payload.get("filename"), "recording.wav")
             voice_choice = str(payload.get("voice") or "auto")
             if "speak" in payload:
-                speak_flag = bool(payload["speak"])
+                speak_flag = _parse_bool(payload["speak"])
             audio_b64 = payload.get("audio_b64")
             if not isinstance(audio_b64, str) or not audio_b64:
                 return JSONResponse({"error": "audio_b64 is required"}, status_code=400)
@@ -245,7 +377,12 @@ def build_speech_app(
         if not audio_bytes:
             return JSONResponse({"error": "Empty audio recording"}, status_code=400)
         if len(audio_bytes) > _MAX_AUDIO_UPLOAD_BYTES:
-            return JSONResponse({"error": "Audio recording exceeds 50 MiB limit"}, status_code=413)
+            return _audio_too_large()
+        if model:
+            canonical_model = _canonical_stt_model(model, initial_model=initial_stt_model)
+            if canonical_model is None:
+                return JSONResponse({"error": f"Unsupported STT model: {model}"}, status_code=400)
+            model = canonical_model
 
         def _run_stt():
             with tempfile.TemporaryDirectory(prefix="lss-stt-") as tmp:
@@ -258,6 +395,8 @@ def build_speech_app(
 
         try:
             result = await anyio.to_thread.run_sync(_run_stt)
+        except ValueError as exc:
+            return JSONResponse({"error": f"Invalid audio recording: {exc}"}, status_code=400)
         except Exception as exc:
             return JSONResponse({"error": f"Transcription failed: {exc}"}, status_code=500)
 
@@ -300,17 +439,19 @@ def build_speech_app(
         )
 
     async def synthesize(request: Request) -> Response:
-        try:
-            payload = await request.json()
-        except Exception:
-            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
-        if not isinstance(payload, dict):
-            return JSONResponse({"error": "Expected JSON object"}, status_code=400)
+        payload, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert payload is not None
 
         raw_text = str(payload.get("text") or "").strip()
         if not raw_text:
             return JSONResponse({"error": "text is required"}, status_code=400)
-        strip_md = bool(payload.get("strip_markdown", True))
+        if len(raw_text) > MAX_TTS_TEXT_CHARS:
+            return JSONResponse(
+                {"error": f"text exceeds {MAX_TTS_TEXT_CHARS} character limit"}, status_code=413
+            )
+        strip_md = _parse_bool(payload.get("strip_markdown", True), default=True)
         clean = strip_markdown_for_speech(raw_text) if strip_md else raw_text
         if not clean:
             return Response(status_code=204)
@@ -322,7 +463,10 @@ def build_speech_app(
         fallback_lang = str(payload.get("fallback_language") or "en").strip().lower()
 
         if explicit_lang and explicit_lang != "auto":
-            lang = normalize_language(explicit_lang)
+            try:
+                lang = normalize_language(explicit_lang)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
         else:
             detected = detect_text_language(clean)
             if detected is not None:
@@ -354,7 +498,7 @@ def build_speech_app(
             wav_bytes, duration = await anyio.to_thread.run_sync(
                 lambda: _synthesize_wav(clean, lang=lang, engine=engine, voice=voice)
             )
-        except (VoiceMissingError, TtsDependencyMissingError) as exc:
+        except (VoiceMissingError, TtsDependencyMissingError, ValueError) as exc:
             return JSONResponse({"error": str(exc), "code": "voice_unavailable"}, status_code=422)
         except Exception as exc:
             return JSONResponse({"error": f"Speech synthesis failed: {exc}"}, status_code=500)
@@ -377,17 +521,19 @@ def build_speech_app(
         )
 
     async def synthesize_stream(request: Request) -> Response:
-        try:
-            payload = await request.json()
-        except Exception:
-            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
-        if not isinstance(payload, dict):
-            return JSONResponse({"error": "Expected JSON object"}, status_code=400)
+        payload, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert payload is not None
 
         raw_text = str(payload.get("text") or "").strip()
         if not raw_text:
             return JSONResponse({"error": "text is required"}, status_code=400)
-        strip_md = bool(payload.get("strip_markdown", True))
+        if len(raw_text) > MAX_TTS_TEXT_CHARS:
+            return JSONResponse(
+                {"error": f"text exceeds {MAX_TTS_TEXT_CHARS} character limit"}, status_code=413
+            )
+        strip_md = _parse_bool(payload.get("strip_markdown", True), default=True)
         clean = strip_markdown_for_speech(raw_text) if strip_md else raw_text
         if not clean:
             return Response(status_code=204)
@@ -399,7 +545,10 @@ def build_speech_app(
         fallback_lang = str(payload.get("fallback_language") or "en").strip().lower()
 
         if explicit_lang and explicit_lang != "auto":
-            lang = normalize_language(explicit_lang)
+            try:
+                lang = normalize_language(explicit_lang)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
         else:
             detected = detect_text_language(clean)
             if detected is not None:
@@ -435,7 +584,7 @@ def build_speech_app(
                 wav_bytes, duration = await anyio.to_thread.run_sync(
                     lambda: _synthesize_wav(clean, lang=lang, engine=engine, voice=voice)
                 )
-            except (VoiceMissingError, TtsDependencyMissingError) as exc:
+            except (VoiceMissingError, TtsDependencyMissingError, ValueError) as exc:
                 return JSONResponse(
                     {"error": str(exc), "code": "voice_unavailable"}, status_code=422
                 )
@@ -478,7 +627,7 @@ def build_speech_app(
         )
         try:
             first_chunk = await anyio.to_thread.run_sync(pcm_stream.start)
-        except (VoiceMissingError, TtsDependencyMissingError) as exc:
+        except (VoiceMissingError, TtsDependencyMissingError, ValueError) as exc:
             pcm_stream.cancel()
             return JSONResponse({"error": str(exc), "code": "voice_unavailable"}, status_code=422)
         except Exception as exc:
@@ -486,6 +635,7 @@ def build_speech_app(
             return JSONResponse({"error": f"Speech synthesis failed: {exc}"}, status_code=500)
 
         if first_chunk is None:
+            pcm_stream.cancel()
             return Response(status_code=204)
 
         first_pcm, sample_rate, channels, sample_width = first_chunk
@@ -493,23 +643,36 @@ def build_speech_app(
         async def _body_gen():
             from local_speech_server.tts.wav import build_wav_bytes
 
-            collected = bytearray(first_pcm)
+            max_cache_bytes = (
+                audio_cache.max_item_bytes
+                if audio_cache.max_item_bytes > 0
+                else DEFAULT_AUDIO_CACHE_MAX_ITEM_BYTES
+            )
+            cacheable = len(first_pcm) <= max_cache_bytes
+            collected = bytearray(first_pcm) if cacheable else None
             completed = False
             try:
                 yield first_pcm
                 while True:
-                    chunk = await anyio.to_thread.run_sync(pcm_stream.next_chunk)
+                    chunk = await anyio.to_thread.run_sync(
+                        pcm_stream.next_chunk, abandon_on_cancel=True
+                    )
                     if chunk is None:
                         completed = True
                         break
                     pcm_bytes = chunk[0]
                     if pcm_bytes:
-                        collected.extend(pcm_bytes)
+                        if cacheable and collected is not None:
+                            if len(collected) + len(pcm_bytes) > max_cache_bytes:
+                                cacheable = False
+                                collected = None
+                            else:
+                                collected.extend(pcm_bytes)
                         yield pcm_bytes
             finally:
                 if not completed:
                     pcm_stream.cancel()
-            if completed and collected:
+            if completed and cacheable and collected:
                 frame_rate_bytes = max(1, sample_rate * channels * sample_width)
                 audio_cache.put(
                     cache_key,
@@ -529,8 +692,9 @@ def build_speech_app(
                     ),
                 )
 
-        return StreamingResponse(
+        return _PcmStreamingResponse(
             _body_gen(),
+            pcm_stream=pcm_stream,
             media_type="audio/pcm",
             headers={
                 "X-Audio-Sample-Rate": str(sample_rate),
@@ -545,19 +709,17 @@ def build_speech_app(
         )
 
     async def tts_plan(request: Request) -> Response:
-        try:
-            payload = await request.json()
-        except Exception:
-            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
-        if not isinstance(payload, dict):
-            return JSONResponse({"error": "Expected JSON object"}, status_code=400)
+        payload, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert payload is not None
         user_text = str(payload.get("text") or "").strip()
         if not user_text:
             return JSONResponse(
                 {"prompt_text": "", "constrained": False, "tts_lang": None, "notes": []}
             )
         voice_choice = str(payload.get("voice") or "auto")
-        speak_flag = bool(payload.get("speak", True))
+        speak_flag = _parse_bool(payload.get("speak", True), default=True)
         engine = normalize_engine_id(payload.get("engine") or getattr(tts, "engine", tts_engine))
         prompt_text, tts_lang, notes = plan_reply_language(
             user_text,
@@ -576,18 +738,21 @@ def build_speech_app(
         )
 
     async def tts_test(request: Request) -> Response:
-        try:
-            payload = await request.json()
-        except Exception:
-            payload = {}
-        raw_lang = str((payload or {}).get("language") or "en").strip().lower()
+        payload, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert payload is not None
+        raw_lang = str(payload.get("language") or "en").strip().lower()
         try:
             lang = normalize_language(raw_lang)
         except ValueError:
             lang = "en"
-        engine = normalize_engine_id(
-            (payload or {}).get("engine") or getattr(tts, "engine", tts_engine)
-        )
+        try:
+            engine = normalize_engine_id(
+                payload.get("engine") or getattr(tts, "engine", tts_engine)
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
         supported = engine_languages(engine)
         if supported and lang not in supported:
             return JSONResponse(
@@ -595,20 +760,20 @@ def build_speech_app(
                 status_code=422,
             )
         sample_text = VOICE_TEST_SAMPLES.get(lang, VOICE_TEST_SAMPLES["en"])
-        voice = (payload or {}).get("voice")
+        voice = payload.get("voice")
 
         try:
             wav_bytes, duration = await anyio.to_thread.run_sync(
                 lambda: _synthesize_wav(sample_text, lang=lang, engine=engine, voice=voice)
             )
-        except (VoiceMissingError, TtsDependencyMissingError) as exc:
+        except (VoiceMissingError, TtsDependencyMissingError, ValueError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
         except Exception as exc:
             return JSONResponse({"error": f"Voice test failed: {exc}"}, status_code=500)
 
         return _wav_response(wav_bytes, duration=duration, lang=lang, engine=engine)
 
-    return Starlette(
+    starlette_app = Starlette(
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
             Route("/readyz", readyz, methods=["GET"]),
@@ -620,6 +785,73 @@ def build_speech_app(
             Route("/v1/tts/test", tts_test, methods=["POST"]),
         ]
     )
+    allowed_hosts = tuple(
+        h.strip() for h in os.environ.get("LOCAL_SPEECH_ALLOWED_HOSTS", "").split(",") if h.strip()
+    )
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await starlette_app(scope, receive, send)
+            return
+        headers = {k.lower(): v.decode("latin-1") for k, v in scope.get("headers") or ()}
+        if not host_header_allowed(headers.get(b"host"), allowed_hosts=allowed_hosts):
+            resp = JSONResponse({"error": "Invalid Host header"}, status_code=403)
+            await resp(scope, receive, send)
+            return
+        origin = (headers.get(b"origin") or "").strip()
+        if origin:
+            origin_ok = False
+            try:
+                parsed_origin = urlsplit(origin)
+                origin_ok = (
+                    parsed_origin.scheme in ("http", "https")
+                    and bool(parsed_origin.hostname)
+                    and not parsed_origin.username
+                    and not parsed_origin.password
+                    and host_header_allowed(parsed_origin.hostname, allowed_hosts=allowed_hosts)
+                )
+            except ValueError:
+                origin_ok = False
+            if not origin_ok:
+                resp = JSONResponse({"error": "Invalid Origin header"}, status_code=403)
+                await resp(scope, receive, send)
+                return
+        raw_length = headers.get(b"content-length")
+        if raw_length:
+            try:
+                if int(raw_length) > _MAX_REQUEST_BODY_BYTES:
+                    resp = JSONResponse({"error": "Request body too large"}, status_code=413)
+                    await resp(scope, receive, send)
+                    return
+            except ValueError:
+                pass
+        received = 0
+        response_started = False
+
+        async def limited_receive() -> dict[str, Any]:
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body", b""))
+                if received > _MAX_REQUEST_BODY_BYTES:
+                    raise _RequestBodyTooLarge()
+            return message
+
+        async def tracking_send(message: dict[str, Any]) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await starlette_app(scope, limited_receive, tracking_send)
+        except _RequestBodyTooLarge:
+            if response_started:
+                raise
+            resp = JSONResponse({"error": "Request body too large"}, status_code=413)
+            await resp(scope, receive, send)
+
+    return app
 
 
 def _env_flag(name: str, *, default: bool = False) -> bool:

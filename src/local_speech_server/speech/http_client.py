@@ -7,10 +7,12 @@ process (1x Whisper/TinyASR + TTS memory/GPU footprint instead of Nx).
 from __future__ import annotations
 
 import base64
+import io
 import json
 import time
 import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,44 @@ from local_speech_server.languages import normalize_language
 from local_speech_server.speech.whisper import Transcription
 from local_speech_server.tts.builtin_voices import BUILTIN_VOICE_BANKS
 from local_speech_server.tts.engines import normalize_engine_id
-from local_speech_server.voices import voice_filename
+from local_speech_server.voices import normalize_voice_name, voice_filename, voice_language
+
+
+class SpeechServerError(RuntimeError):
+    """HTTP/transport error from the remote speech server with parsed details."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        code: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+
+
+def _http_error(url: str, exc: urllib.error.HTTPError) -> SpeechServerError:
+    raw_detail = exc.read().decode("utf-8", errors="replace").strip()
+    detail = raw_detail
+    code = None
+    try:
+        parsed = json.loads(raw_detail)
+        if isinstance(parsed, dict):
+            error_value = parsed.get("error") or parsed.get("detail")
+            if isinstance(error_value, str) and error_value.strip():
+                detail = error_value.strip()
+            code_value = parsed.get("code")
+            if isinstance(code_value, str) and code_value:
+                code = code_value
+    except ValueError:
+        pass
+    return SpeechServerError(
+        f"Speech server HTTP {exc.code} at {url}: {detail or exc.reason}",
+        status_code=exc.code,
+        code=code,
+    )
 
 
 def _post_json(
@@ -37,12 +76,9 @@ def _post_json(
             headers = {k.lower(): v for k, v in resp.headers.items()}
             return resp.read(), headers
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace").strip()
-        raise RuntimeError(
-            f"Speech server HTTP {exc.code} at {url}: {detail or exc.reason}"
-        ) from exc
+        raise _http_error(url, exc) from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"Could not reach speech server at {url}: {exc.reason}") from exc
+        raise SpeechServerError(f"Could not reach speech server at {url}: {exc.reason}") from exc
 
 
 class HttpTranscriber:
@@ -64,6 +100,9 @@ class HttpTranscriber:
         return True
 
     def ensure_loaded(self) -> None:
+        return None
+
+    def preload(self) -> None:
         return None
 
     def transcribe(self, audio_path: str | Path, *, language: str | None = None) -> Transcription:
@@ -185,15 +224,35 @@ class HttpSpeaker:
 
     def set_voice(self, language: str, voice: str | Path) -> str:
         lang = normalize_language(language)
-        val = str(voice).strip()
         bank = BUILTIN_VOICE_BANKS.get(self.engine)
         if bank is not None:
-            self._builtin_voices[bank.engine_id][lang] = val
-        else:
-            self._voices[lang] = val
-        return val
+            if lang not in bank.languages:
+                raise ValueError(f"{bank.product_name} has no {lang.upper()} voice")
+            filename = bank.normalize(voice)
+            voice_lang = bank.language_of(filename)
+            if voice_lang is None:
+                raise ValueError(f"unknown {bank.product_name} voice {filename!r}")
+            if voice_lang != lang:
+                raise ValueError(
+                    f"voice {filename!r} is a {voice_lang.upper()} voice and cannot "
+                    f"be selected for {lang.upper()} sentences"
+                )
+            self._builtin_voices[bank.engine_id][lang] = filename
+            return filename
+        filename = normalize_voice_name(voice)
+        voice_lang = voice_language(filename)
+        if voice_lang is not None and voice_lang != lang:
+            raise ValueError(
+                f"voice {filename!r} is a {voice_lang.upper()} voice and cannot "
+                f"be selected for {lang.upper()} sentences"
+            )
+        self._voices[lang] = filename
+        return filename
 
     def ensure_loaded(self, language: str, *, engine: str | None = None) -> None:
+        return None
+
+    def preload(self, engine: str | None = None) -> None:
         return None
 
     def synthesize(
@@ -203,6 +262,7 @@ class HttpSpeaker:
         out_path: Path,
         *,
         engine: str | None = None,
+        strip_markdown: bool = True,
     ) -> float:
         lang = normalize_language(language)
         active_engine = normalize_engine_id(engine or self.engine)
@@ -218,6 +278,7 @@ class HttpSpeaker:
                 "language": lang,
                 "engine": active_engine,
                 "voice": selected_voice,
+                "strip_markdown": strip_markdown,
             },
         )
         atomic_write_bytes(out_path, raw)
@@ -225,3 +286,98 @@ class HttpSpeaker:
             return float(headers.get("x-audio-duration", "0.0"))
         except ValueError:
             return 0.0
+
+    def synthesize_stream(
+        self,
+        text: str,
+        language: str,
+        voice: str | Path | None = None,
+        *,
+        engine: str | None = None,
+        strip_markdown: bool = True,
+    ):
+        """Stream raw PCM chunks from the shared server's ``/v1/tts/stream``."""
+        lang = normalize_language(language)
+        active_engine = normalize_engine_id(engine or self.engine)
+        bank = BUILTIN_VOICE_BANKS.get(active_engine)
+        if voice is not None:
+            selected_voice: str | None = normalize_voice_name(voice)
+            voice_lang = voice_language(selected_voice)
+            if voice_lang is not None and voice_lang != lang:
+                raise ValueError(
+                    f"voice {selected_voice!r} is a {voice_lang.upper()} voice and cannot "
+                    f"be selected for {lang.upper()} sentences"
+                )
+        elif bank is not None:
+            selected_voice = self._builtin_voices[bank.engine_id].get(lang) or None
+        else:
+            selected_voice = self._voices.get(lang) or None
+        url = f"{self.endpoint}/v1/tts/stream"
+        payload = {
+            "text": text,
+            "language": lang,
+            "engine": active_engine,
+            "voice": selected_voice,
+            "strip_markdown": strip_markdown,
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            resp = urllib.request.urlopen(req, timeout=120.0)
+        except urllib.error.HTTPError as exc:
+            raise _http_error(url, exc) from exc
+        except urllib.error.URLError as exc:
+            raise SpeechServerError(
+                f"Could not reach speech server at {url}: {exc.reason}"
+            ) from exc
+        with resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            if status == 204:
+                return
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            content_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            if content_type == "audio/wav":
+                raw = resp.read()
+                if not raw:
+                    return
+                try:
+                    with wave.open(io.BytesIO(raw), "rb") as wav:
+                        sample_rate = wav.getframerate()
+                        channels = wav.getnchannels()
+                        sample_width = wav.getsampwidth()
+                        frame_bytes = max(1, channels * sample_width)
+                        frames_per_chunk = max(1, 16384 // frame_bytes)
+                        while True:
+                            frames = wav.readframes(frames_per_chunk)
+                            if not frames:
+                                break
+                            yield (frames, sample_rate, channels, sample_width)
+                except (wave.Error, EOFError) as exc:
+                    raise SpeechServerError(
+                        f"Speech server returned an invalid WAV clip at {url}: {exc}"
+                    ) from exc
+                return
+            if content_type != "audio/pcm":
+                raise SpeechServerError(
+                    f"Speech server did not return a PCM stream at {url} "
+                    f"(content-type={content_type or 'missing'})"
+                )
+            try:
+                sample_rate = int(headers["x-audio-sample-rate"])
+                channels = int(headers["x-audio-channels"])
+                sample_width = int(headers["x-audio-sample-width"])
+            except (KeyError, ValueError) as exc:
+                raise SpeechServerError(
+                    f"Speech server PCM stream at {url} is missing audio metadata"
+                ) from exc
+            if sample_rate <= 0 or channels <= 0 or sample_width not in (1, 2, 4):
+                raise SpeechServerError(f"Speech server PCM stream at {url} has invalid metadata")
+            while True:
+                chunk = resp.read(16384)
+                if not chunk:
+                    break
+                yield (chunk, sample_rate, channels, sample_width)

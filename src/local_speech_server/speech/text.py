@@ -6,6 +6,10 @@ import re
 
 from local_speech_server.languages import SUPPORTED_LANGUAGES, normalize_language
 
+#: Upper bound for TTS input text (characters). Prevents quadratic Markdown and
+#: sentence-splitting work from blocking the single asyncio event loop.
+MAX_TTS_TEXT_CHARS = 20_000
+
 # Function-word vocabularies for telling written English from German.
 # Deliberately disjoint (words spelled the same in both mean the scorer
 # stays silent on them) and limited to words that actually occur in
@@ -169,21 +173,14 @@ class SentenceSplitter:
     @classmethod
     def _find_boundary(cls, text: str) -> int | None:
         candidates: list[int] = []
-        masked, fences = _mask_fenced_blocks(text)
-        # Fenced blocks are speech of their own ("(code omitted)"): emit
-        # prose preceding an opening fence immediately instead of holding
-        # it until the block closes, then emit the closed block as soon as
-        # its closing fence arrives (rather than waiting for later prose).
-        for start, end, closed in fences:
-            if text[:start].strip():
-                candidates.append(start)
-            if closed and text[:end].strip():
-                candidates.append(end)
-        for pattern in (_BLOCK_LINE_RE, _BLANK_LINE_RE):
-            para = pattern.search(masked)
-            if para and text[: para.start()].strip():
-                candidates.append(para.start())
-
+        if "```" in text or "~~~" in text:
+            masked, fences = _mask_fenced_blocks(text)
+        else:
+            masked, fences = text, []
+        limit = len(text)
+        punct_idx: int | None = None
+        # Punctuation boundaries are usually very close to the buffer start;
+        # finding one first bounds the Markdown regex scans below.
         for i, ch in enumerate(masked):
             if ch not in ".!?…":
                 continue
@@ -205,8 +202,26 @@ class SentenceSplitter:
                 continue
             if cls._is_abbreviation(text[:i]):
                 continue
-            candidates.append(k)
+            punct_idx = k
+            limit = k
             break  # earliest punctuation boundary wins
+
+        # Fenced blocks are speech of their own ("(code omitted)"): emit
+        # prose preceding an opening fence immediately instead of holding
+        # it until the block closes, then emit the closed block as soon as
+        # its closing fence arrives (rather than waiting for later prose).
+        for start, end, closed in fences:
+            if text[:start].strip():
+                candidates.append(start)
+            if closed and text[:end].strip():
+                candidates.append(end)
+        for pattern in (_BLOCK_LINE_RE, _BLANK_LINE_RE):
+            if limit > 0:
+                para = pattern.search(masked, 0, limit)
+                if para and text[: para.start()].strip():
+                    candidates.append(para.start())
+        if punct_idx is not None:
+            candidates.append(punct_idx)
 
         if not candidates:
             return None
@@ -246,11 +261,11 @@ def strip_markdown_for_speech(text: str) -> str:
         for line in text.splitlines()
         if not line.lstrip().startswith("|") and not _HR_LINE_RE.fullmatch(line)
     )
-    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)  # images -> alt text
-    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)  # links -> text
-    text = re.sub(r"<https?://[^>\s]+>", " ", text)  # autolinks
+    text = re.sub(r"!\[([^\[\]]*)\]\([^()]*\)", r"\1", text)  # images -> alt text
+    text = re.sub(r"\[([^\[\]]+)\]\([^()]*\)", r"\1", text)  # links -> text
+    text = re.sub(r"<https?://[^<>\s]+>", " ", text)  # autolinks
     text = re.sub(r"https?://\S+", " ", text)  # bare URLs
-    text = re.sub(r"<[^>]+>", " ", text)  # any remaining HTML tags
+    text = re.sub(r"<[^<>]+>", " ", text)  # any remaining HTML tags
     text = re.sub(r"`([^`]*)`", r"\1", text)  # inline code -> its text
     text = re.sub(r"^\s{0,3}#{1,6}\s+", "", text, flags=re.M)  # headings
     text = re.sub(r"^\s*>\s?", "", text, flags=re.M)  # blockquotes
@@ -325,6 +340,7 @@ def split_text_for_streaming_tts(raw_text: str, *, strip_markdown: bool = True) 
 
 
 __all__ = [
+    "MAX_TTS_TEXT_CHARS",
     "SUPPORTED_LANGUAGES",
     "SentenceSplitter",
     "detect_text_language",
