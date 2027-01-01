@@ -20,7 +20,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 FROM debian:bookworm-slim AS ffmpeg-builder
 ARG FFMPEG_VERSION=7.1.1
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl gcc libc6-dev make nasm xz-utils binutils \
+        ca-certificates curl gcc libc6-dev make xz-utils binutils \
+    && if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
+        apt-get install -y --no-install-recommends nasm; \
+       fi \
     && rm -rf /var/lib/apt/lists/* \
     && curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o /tmp/ffmpeg.tar.xz \
     && mkdir -p /src/ffmpeg \
@@ -157,7 +160,7 @@ info = {
             "version": os.environ.get("TINYASR_REF", "").strip() or None,
             "git_commit": tinyasr_commit,
             "repo_url": tinyasr_repo or None,
-            "pipeline_url": "https://github.com/zubtsov/tinyasr/actions/workflows/release-windows.yml",
+            "pipeline_url": "https://github.com/zubtsov/tinyasr/actions/workflows/release.yml",
         }
     },
 }
@@ -243,7 +246,7 @@ info = {
             "version": os.environ.get("TINYASR_REF", "").strip() or None,
             "git_commit": tinyasr_commit,
             "repo_url": tinyasr_repo or None,
-            "pipeline_url": "https://github.com/zubtsov/tinyasr/actions/workflows/release-windows.yml",
+            "pipeline_url": "https://github.com/zubtsov/tinyasr/actions/workflows/release.yml",
         },
         "ffmpeg": {
             "name": "ffmpeg",

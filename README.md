@@ -36,18 +36,18 @@ No voice models are baked into the container images. Mount a shared Docker named
 > **Security:** the HTTP API has no built-in user authentication. Images bind `0.0.0.0` inside the container so published ports work; always publish to host loopback (`-p 127.0.0.1:7900:7900`) and never expose port 7900 directly to untrusted networks without a firewall or authenticating reverse proxy.
 
 ```bash
-# Thin CPU image (<500 MB): TinyASR + Piper EN/DE/RU + Kartoffel Nano
+# Thin CPU image (<500 MB, linux/amd64 & linux/arm64): TinyASR + Piper EN/DE/RU + Kartoffel Nano
 docker run --rm -p 127.0.0.1:7900:7900 -v local-speech-data:/data \
   ghcr.io/zubtsov/local-speech-server:latest --stt-model tinyasr --tts-engine piper
 
-# Optional GPU image for faster-whisper models (shares the same /data named volume)
+# Optional GPU image for faster-whisper models (linux/amd64 only; shares the same /data named volume)
 docker run --rm --gpus all -p 127.0.0.1:7900:7900 -v local-speech-data:/data \
   ghcr.io/zubtsov/local-speech-server:whisper-cuda --stt-model large-v3-turbo --tts-engine piper
 ```
 
 ## Optional TinyASR backend
 
-[`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) is licensed under **Apache-2.0**. On Windows x64, selecting `--stt-model tinyasr` automatically downloads and SHA-256-verifies `tinyasr.dll` from [`zubtsov/tinyasr` GitHub Releases](https://github.com/zubtsov/tinyasr/releases) into `~/.local-speech-server/tinyasr/`, and downloads the INT4 model packs lazily from [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR). You can also point `LOCAL_SPEECH_TINYASR_DLL` (or `WILHELM_TINYASR_DLL`) to your own compiled shared library on any platform.
+[`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) is licensed under **Apache-2.0**. On Windows x64, selecting `--stt-model tinyasr` automatically downloads and SHA-256-verifies `tinyasr.dll` from [`zubtsov/tinyasr` GitHub Releases](https://github.com/zubtsov/tinyasr/releases) into `~/.local-speech-server/tinyasr/`, and downloads the INT4 model packs lazily from [`TelegramMessenger/TinyASR`](https://huggingface.co/TelegramMessenger/TinyASR). Prebuilt binaries for Windows, macOS, and Linux are published in [`zubtsov/tinyasr` releases](https://github.com/zubtsov/tinyasr/releases), and you can point `LOCAL_SPEECH_TINYASR_DLL` (or `WILHELM_TINYASR_DLL`) to your downloaded or self-compiled shared library on any platform (`tinyasr.dll`, `libtinyasr.dylib`, or `libtinyasr.so`).
 
 ## Development
 

@@ -398,7 +398,7 @@ def load_tinyasr_library(
     if not path.is_file():
         raise FileNotFoundError(
             f"TinyASR native library not found at {path}. "
-            "TinyASR (dkaraush/tinyasr, Apache-2.0) prebuilt Windows x64 binaries are "
+            "TinyASR (dkaraush/tinyasr, Apache-2.0) prebuilt binaries (Windows, macOS, Linux) are "
             "published at https://github.com/zubtsov/tinyasr/releases: "
             f"set {_TINYASR_DLL_ENV} (or place the compiled library at {path}), "
             "or select a faster-whisper model (e.g. 'small' or 'large-v3-turbo')."
