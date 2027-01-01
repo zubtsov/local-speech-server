@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 import anyio
 
+from local_speech_server.build_info import get_local_speech_build_info
 from local_speech_server.core.audio_store import (
     DEFAULT_AUDIO_CACHE_MAX_ENTRIES,
     AudioLruCache,
@@ -265,6 +266,7 @@ def build_speech_app(
         return JSONResponse(
             {
                 "status": "ready",
+                "build": get_local_speech_build_info(),
                 "stt": {
                     "model": getattr(stt, "model_name", stt_model),
                     "loaded": bool(getattr(stt, "is_loaded", False)),

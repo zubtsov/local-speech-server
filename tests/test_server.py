@@ -64,6 +64,8 @@ def test_speech_server_endpoints(tmp_path):
     assert client.get("/healthz", headers={"Host": "local-speech-server:7900"}).status_code == 200
     ready = client.get("/readyz").json()
     assert ready["status"] == "ready"
+    assert ready["build"]["name"] == "local-speech-server"
+    assert ready["build"]["pipeline_url"].endswith("/actions/workflows/publish.yml")
     assert ready["stt"]["model"] == "small"
     assert ready["tts"]["engine"] == "piper"
     assert set(ready["tts"]["missing_modules_by_engine"]) == {

@@ -11,7 +11,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
     && git sparse-checkout set Cargo.toml LICENSE src include \
     && git checkout \
     && cargo rustc --lib --crate-type cdylib --release --features c-api \
-    && strip --strip-unneeded /src/target/release/libtinyasr.so
+    && strip --strip-unneeded /src/target/release/libtinyasr.so \
+    && git rev-parse HEAD > /src/.tinyasr-commit
 
 # Stage 2: compile a tiny (~2 MB) self-contained audio-only ffmpeg binary for decoding
 # browser mic recordings (webm/opus, ogg/opus, mp4/aac, wav, mp3, flac) without PyAV's
@@ -112,9 +113,60 @@ WORKDIR /app
 COPY --from=venv-cuda-builder /app/.venv /app/.venv
 COPY --from=tinyasr-builder /src/target/release/libtinyasr.so /usr/local/lib/libtinyasr.so
 COPY --from=tinyasr-builder /src/LICENSE /usr/local/share/tinyasr-LICENSE
-RUN ldconfig && mkdir -p /data/voices /data/tinyasr /data/huggingface /data/cache
+COPY --from=tinyasr-builder /src/.tinyasr-commit /tmp/tinyasr-commit
+ARG TINYASR_REPO=https://github.com/zubtsov/tinyasr.git
+ARG TINYASR_REF=v0.1.0
+ARG GIT_COMMIT=""
+ARG GIT_REF=""
+ARG BUILT_AT=""
+ARG DOCKER_IMAGE="ghcr.io/zubtsov/local-speech-server"
+ARG DOCKER_TAG=""
+ARG BUILD_SOURCE=""
+ARG BUILD_RUN_ID=""
+ARG BUILD_URL=""
+ARG PIPELINE_URL="https://github.com/zubtsov/local-speech-server/actions/workflows/publish.yml"
+RUN ldconfig && mkdir -p /data/voices /data/tinyasr /data/huggingface /data/cache \
+    && python - <<'PY'
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+tinyasr_commit = Path("/tmp/tinyasr-commit").read_text("utf-8").strip() or None
+tinyasr_repo = os.environ.get("TINYASR_REPO", "").strip().rstrip("/")
+if tinyasr_repo.endswith(".git"):
+    tinyasr_repo = tinyasr_repo[:-4]
+built_at = os.environ.get("BUILT_AT", "").strip() or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+run_id = os.environ.get("BUILD_RUN_ID", "").strip() or None
+info = {
+    "name": "local-speech-server",
+    "git_commit": os.environ.get("GIT_COMMIT", "").strip() or None,
+    "git_ref": os.environ.get("GIT_REF", "").strip() or None,
+    "docker_image": os.environ.get("DOCKER_IMAGE", "").strip() or None,
+    "docker_tag": os.environ.get("DOCKER_TAG", "").strip() or None,
+    "docker_target": "runtime-cuda",
+    "built_at": built_at,
+    "build_source": os.environ.get("BUILD_SOURCE", "").strip() or ("ci" if run_id else "local"),
+    "repo_url": "https://github.com/zubtsov/local-speech-server",
+    "pipeline_url": os.environ.get("PIPELINE_URL", "").strip() or None,
+    "build_run_id": run_id,
+    "build_run_url": os.environ.get("BUILD_URL", "").strip() or None,
+    "subcomponents": {
+        "tinyasr": {
+            "name": "tinyasr",
+            "version": os.environ.get("TINYASR_REF", "").strip() or None,
+            "git_commit": tinyasr_commit,
+            "repo_url": tinyasr_repo or None,
+            "pipeline_url": "https://github.com/zubtsov/tinyasr/actions/workflows/release-windows.yml",
+        }
+    },
+}
+Path("/app/build-info.json").write_text(json.dumps(info, indent=2) + "\n", "utf-8")
+PY
+RUN rm -f /tmp/tinyasr-commit
 
 ENV PATH="/app/.venv/bin:${PATH}" \
+    LOCAL_SPEECH_BUILD_INFO_FILE="/app/build-info.json" \
     LD_LIBRARY_PATH="/app/.venv/lib/python3.14/site-packages/nvidia/cublas/lib:/app/.venv/lib/python3.14/site-packages/nvidia/cudnn/lib" \
     LOCAL_SPEECH_HOST="0.0.0.0" \
     LOCAL_SPEECH_PORT="7900" \
@@ -146,9 +198,65 @@ COPY --from=venv-builder /app/.venv /app/.venv
 COPY --from=ffmpeg-builder /out/bin/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=tinyasr-builder /src/target/release/libtinyasr.so /usr/local/lib/libtinyasr.so
 COPY --from=tinyasr-builder /src/LICENSE /usr/local/share/tinyasr-LICENSE
-RUN ldconfig && mkdir -p /data/voices /data/tinyasr /data/huggingface /data/cache
+COPY --from=tinyasr-builder /src/.tinyasr-commit /tmp/tinyasr-commit
+ARG TINYASR_REPO=https://github.com/zubtsov/tinyasr.git
+ARG TINYASR_REF=v0.1.0
+ARG FFMPEG_VERSION=7.1.1
+ARG GIT_COMMIT=""
+ARG GIT_REF=""
+ARG BUILT_AT=""
+ARG DOCKER_IMAGE="ghcr.io/zubtsov/local-speech-server"
+ARG DOCKER_TAG=""
+ARG BUILD_SOURCE=""
+ARG BUILD_RUN_ID=""
+ARG BUILD_URL=""
+ARG PIPELINE_URL="https://github.com/zubtsov/local-speech-server/actions/workflows/publish.yml"
+RUN ldconfig && mkdir -p /data/voices /data/tinyasr /data/huggingface /data/cache \
+    && python - <<'PY'
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+tinyasr_commit = Path("/tmp/tinyasr-commit").read_text("utf-8").strip() or None
+tinyasr_repo = os.environ.get("TINYASR_REPO", "").strip().rstrip("/")
+if tinyasr_repo.endswith(".git"):
+    tinyasr_repo = tinyasr_repo[:-4]
+built_at = os.environ.get("BUILT_AT", "").strip() or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+run_id = os.environ.get("BUILD_RUN_ID", "").strip() or None
+info = {
+    "name": "local-speech-server",
+    "git_commit": os.environ.get("GIT_COMMIT", "").strip() or None,
+    "git_ref": os.environ.get("GIT_REF", "").strip() or None,
+    "docker_image": os.environ.get("DOCKER_IMAGE", "").strip() or None,
+    "docker_tag": os.environ.get("DOCKER_TAG", "").strip() or None,
+    "docker_target": "runtime",
+    "built_at": built_at,
+    "build_source": os.environ.get("BUILD_SOURCE", "").strip() or ("ci" if run_id else "local"),
+    "repo_url": "https://github.com/zubtsov/local-speech-server",
+    "pipeline_url": os.environ.get("PIPELINE_URL", "").strip() or None,
+    "build_run_id": run_id,
+    "build_run_url": os.environ.get("BUILD_URL", "").strip() or None,
+    "subcomponents": {
+        "tinyasr": {
+            "name": "tinyasr",
+            "version": os.environ.get("TINYASR_REF", "").strip() or None,
+            "git_commit": tinyasr_commit,
+            "repo_url": tinyasr_repo or None,
+            "pipeline_url": "https://github.com/zubtsov/tinyasr/actions/workflows/release-windows.yml",
+        },
+        "ffmpeg": {
+            "name": "ffmpeg",
+            "version": os.environ.get("FFMPEG_VERSION", "").strip() or None,
+        },
+    },
+}
+Path("/app/build-info.json").write_text(json.dumps(info, indent=2) + "\n", "utf-8")
+PY
+RUN rm -f /tmp/tinyasr-commit
 
 ENV PATH="/app/.venv/bin:${PATH}" \
+    LOCAL_SPEECH_BUILD_INFO_FILE="/app/build-info.json" \
     LOCAL_SPEECH_HOST="0.0.0.0" \
     LOCAL_SPEECH_PORT="7900" \
     LOCAL_SPEECH_ALLOW_REMOTE="1" \
