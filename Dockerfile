@@ -133,7 +133,7 @@ VOLUME ["/data"]
 EXPOSE 7900
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7900/healthz', timeout=3)"]
+    CMD ["python", "-c", "import os, urllib.request; port=os.environ.get('LOCAL_SPEECH_PORT','7900'); urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=3)"]
 
 ENTRYPOINT ["local-speech-server"]
 
@@ -166,6 +166,6 @@ VOLUME ["/data"]
 EXPOSE 7900
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7900/healthz', timeout=3)"]
+    CMD ["python", "-c", "import os, urllib.request; port=os.environ.get('LOCAL_SPEECH_PORT','7900'); urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=3)"]
 
 ENTRYPOINT ["local-speech-server"]

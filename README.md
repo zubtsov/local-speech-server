@@ -31,7 +31,9 @@ local-speech-server --stt-model tinyasr --tts-engine piper
 
 ## Docker containers (lazy first-run model loading into a shared named volume)
 
-No voice models are baked into the container images. Mount a shared Docker named volume (e.g. `local-speech-data:/data`) so TinyASR, Piper (including `en_GB-jarvis-high`), Kartoffel Nano, and Whisper models download once on first use and are reused across container restarts and multiple instances:
+No voice models are baked into the container images. Mount a shared Docker named volume (e.g. `local-speech-data:/data`) so TinyASR, Piper (including `en_GB-jarvis-high`), Kartoffel Nano, and Whisper models download once on first use and are reused across container restarts and multiple instances.
+
+> **Security:** the HTTP API has no built-in user authentication. Images bind `0.0.0.0` inside the container so published ports work; always publish to host loopback (`-p 127.0.0.1:7900:7900`) and never expose port 7900 directly to untrusted networks without a firewall or authenticating reverse proxy.
 
 ```bash
 # Thin CPU image (<500 MB): TinyASR + Piper EN/DE/RU + Kartoffel Nano

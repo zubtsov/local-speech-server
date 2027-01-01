@@ -24,7 +24,6 @@ import io
 import json
 import os
 import platform
-import shutil
 import sys
 import threading
 import time
@@ -77,6 +76,9 @@ TINYASR_DETECT_CANDIDATES = "en,de,ru"
 TINYASR_VAD_FILE = "silero_vad.onnx"
 TINYASR_LID_FILE = "tinylid.bin"
 TINYASR_REQUIRED_PACKS: tuple[str, ...] = ("en-ru-uk", "fr-de")
+_MAX_UNCOMPRESSED_ASSET_BYTES = 512 * 1024 * 1024  # 512 MiB per gzip asset
+_MAX_TINYASR_ARCHIVE_BYTES = 64 * 1024 * 1024
+_MAX_TINYASR_DLL_BYTES = 128 * 1024 * 1024
 
 _TINYASR_DIR_ENVS = ("LOCAL_SPEECH_TINYASR_DIR", "WILHELM_TINYASR_DIR")
 _TINYASR_DLL_ENVS = ("LOCAL_SPEECH_TINYASR_DLL", "WILHELM_TINYASR_DLL")
@@ -147,13 +149,21 @@ def _is_windows_x64() -> bool:
     return sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64")
 
 
-def _download_bytes(url: str, *, timeout: float = 60.0) -> bytes:
+def _download_bytes(
+    url: str,
+    *,
+    timeout: float = 60.0,
+    max_bytes: int = _MAX_TINYASR_ARCHIVE_BYTES,
+) -> bytes:
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "local-speech-server/0.1 (tinyasr-downloader)"},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+        data = resp.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"download exceeds {max_bytes} byte limit: {url}")
+    return data
 
 
 def ensure_tinyasr_library(
@@ -217,6 +227,10 @@ def ensure_tinyasr_library(
                 )
                 sleep(delay)
         assert archive_bytes is not None
+        if len(archive_bytes) > _MAX_TINYASR_ARCHIVE_BYTES:
+            raise RuntimeError(
+                f"TinyASR archive from {url} exceeds {_MAX_TINYASR_ARCHIVE_BYTES} byte limit."
+            )
 
         if want_archive_sha:
             actual_archive_sha = hashlib.sha256(archive_bytes).hexdigest().lower()
@@ -232,6 +246,11 @@ def ensure_tinyasr_library(
             if not dll_member:
                 raise RuntimeError(
                     f"TinyASR archive from {url} did not contain {path.name!r} or 'tinyasr.dll'."
+                )
+            dll_info = zf.getinfo(dll_member)
+            if dll_info.file_size > _MAX_TINYASR_DLL_BYTES:
+                raise RuntimeError(
+                    f"TinyASR DLL in {url} exceeds {_MAX_TINYASR_DLL_BYTES} byte limit."
                 )
             dll_bytes = zf.read(dll_member)
             if want_dll_sha:
@@ -263,6 +282,7 @@ def _ensure_gunzipped(
     download_attempts: int = 6,
     download_backoff: float = 2.0,
     sleep: Callable[[float], None] = time.sleep,
+    max_bytes: int = _MAX_UNCOMPRESSED_ASSET_BYTES,
 ) -> Path:
     """Download ``repo_filename`` from HF and gunzip it atomically to ``dest_path``."""
     if dest_path.is_file() and dest_path.stat().st_size > 0:
@@ -296,8 +316,15 @@ def _ensure_gunzipped(
             )
             sleep(delay)
     assert gz_path is not None
+    written = 0
     with atomic_open(dest_path) as out_fh, gzip.open(gz_path, "rb") as in_fh:
-        shutil.copyfileobj(in_fh, out_fh)
+        while chunk := in_fh.read(1024 * 1024):
+            written += len(chunk)
+            if written > max_bytes:
+                raise RuntimeError(
+                    f"Refusing {repo_filename!r}: uncompressed data exceeds {max_bytes} bytes"
+                )
+            out_fh.write(chunk)
     return dest_path
 
 

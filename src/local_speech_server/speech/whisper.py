@@ -205,6 +205,9 @@ _AUDIO_DECODE_ERROR_MARKERS = (
     "could not find codec parameters",
 )
 
+#: Maximum decoded audio duration accepted by the STT decoders.
+MAX_DECODED_AUDIO_SECONDS = 120
+
 
 def _iter_exception_chain(exc: BaseException) -> Iterator[BaseException]:
     seen: set[int] = set()
@@ -253,14 +256,27 @@ def _decode_audio_ffmpeg(audio_path: str | Path, sampling_rate: int = 16000) -> 
         "1",
         "-ar",
         str(int(sampling_rate)),
+        "-t",
+        str(MAX_DECODED_AUDIO_SECONDS + 1),
         "-f",
         "f32le",
         "pipe:1",
     ]
-    proc = subprocess.run(cmd, capture_output=True, check=False)
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"ffmpeg timed out decoding {audio_path!s}") from exc
+    max_bytes = MAX_DECODED_AUDIO_SECONDS * int(sampling_rate) * 4
+    if len(proc.stdout) > max_bytes:
+        raise ValueError(f"audio exceeds {MAX_DECODED_AUDIO_SECONDS} second limit: {audio_path!s}")
     if proc.returncode != 0 and not proc.stdout:
-        stderr = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise ValueError(f"ffmpeg could not decode {audio_path!s}: {stderr or proc.returncode}")
+        raise ValueError(f"ffmpeg could not decode {audio_path!s}: exit {proc.returncode}")
     usable = len(proc.stdout) - (len(proc.stdout) % 4)
     if usable <= 0:
         raise ValueError(f"could not decode any audio from {audio_path!s}")
@@ -277,8 +293,15 @@ def _decode_audio_wav(audio_path: str | Path, sampling_rate: int = 16000) -> Any
         channels = wav.getnchannels()
         sampwidth = wav.getsampwidth()
         rate = wav.getframerate()
-        raw = wav.readframes(wav.getnframes())
-    if not raw or channels <= 0 or rate <= 0:
+        frame_count = wav.getnframes()
+        if channels <= 0 or rate <= 0 or frame_count <= 0:
+            raise ValueError(f"could not decode any audio from {audio_path!s}")
+        if frame_count / rate > MAX_DECODED_AUDIO_SECONDS:
+            raise ValueError(
+                f"audio exceeds {MAX_DECODED_AUDIO_SECONDS} second limit: {audio_path!s}"
+            )
+        raw = wav.readframes(frame_count)
+    if not raw:
         raise ValueError(f"could not decode any audio from {audio_path!s}")
     if sampwidth == 1:
         samples = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
@@ -291,8 +314,13 @@ def _decode_audio_wav(audio_path: str | Path, sampling_rate: int = 16000) -> Any
     if channels > 1:
         frames = samples.size // channels
         samples = samples[: frames * channels].reshape(frames, channels).mean(axis=1)
+    max_samples = MAX_DECODED_AUDIO_SECONDS * int(sampling_rate)
     if rate != sampling_rate and samples.size > 1:
         out_len = max(1, int(round(samples.size * (sampling_rate / rate))))
+        if out_len > max_samples:
+            raise ValueError(
+                f"audio exceeds {MAX_DECODED_AUDIO_SECONDS} second limit: {audio_path!s}"
+            )
         x_old = np.linspace(0.0, 1.0, num=samples.size, endpoint=False)
         x_new = np.linspace(0.0, 1.0, num=out_len, endpoint=False)
         samples = np.interp(x_new, x_old, samples).astype(np.float32)
@@ -332,11 +360,18 @@ def _decode_audio_lenient(audio_path: str | Path, sampling_rate: int = 16000) ->
     )
     raw_buffer = io.BytesIO()
     dtype = None
+    written_samples = 0
+    max_samples = MAX_DECODED_AUDIO_SECONDS * int(sampling_rate)
 
     def _write_resampled(resampled_frames: Any) -> None:
-        nonlocal dtype
+        nonlocal dtype, written_samples
         for resampled in resampled_frames or ():
             array = resampled.to_ndarray()
+            written_samples += int(array.size)
+            if written_samples > max_samples:
+                raise ValueError(
+                    f"audio exceeds {MAX_DECODED_AUDIO_SECONDS} second limit: {audio_path!s}"
+                )
             dtype = array.dtype
             raw_buffer.write(array)
 
@@ -656,6 +691,17 @@ class Transcriber:
 
     def ensure_loaded(self) -> Any:
         return self._ensure_model()[0]
+
+    def preload(self) -> None:
+        """Warm the selected STT model in the background (used after settings changes)."""
+        try:
+            self.ensure_loaded()
+        except Exception as exc:
+            print(
+                f"[local-speech-server] Whisper preload failed: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
 
     def _load_for(
         self,

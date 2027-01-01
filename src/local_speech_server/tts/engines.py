@@ -79,9 +79,10 @@ TTS_ENGINES: tuple[TtsEngineInfo, ...] = (
         label="Piper \u2014 local ONNX voices, fastest on CPU",
         hf_model_ids={},
         description=(
-            "One small ONNX voice per language from the Piper catalogue; "
-            "realtime-or-faster on CPU, no extra dependencies."
+            "One small ONNX voice per language from the Piper catalogue; realtime-or-faster on CPU."
         ),
+        required_modules=("piper_tts",),
+        extra_name="piper",
         supports_streaming=True,
     ),
     TtsEngineInfo(

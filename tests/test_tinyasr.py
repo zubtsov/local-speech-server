@@ -85,6 +85,21 @@ def test_ensure_tinyasr_models_downloads_and_caches(tmp_path, monkeypatch):
     assert calls == []
 
 
+def test_ensure_gunzipped_rejects_oversized_decompressed_data(tmp_path, monkeypatch):
+    gz_file = tmp_path / "bomb.gz"
+    gz_file.write_bytes(gzip.compress(b"x" * 100))
+    fake_hub = type(
+        "FakeHub",
+        (),
+        {"hf_hub_download": staticmethod(lambda **_: str(gz_file))},
+    )
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub)
+    dest = tmp_path / "out" / "bomb.bin"
+    with pytest.raises(RuntimeError, match="uncompressed data exceeds"):
+        tinyasr_module._ensure_gunzipped("models/bomb.gz", dest, max_bytes=10)
+    assert not dest.exists()
+
+
 def test_ensure_gunzipped_retries_transient_errors(tmp_path, monkeypatch):
     attempts = 0
     gz_file = tmp_path / "a.gz"
@@ -238,6 +253,37 @@ def test_ensure_tinyasr_library_downloads_verifies_and_caches(tmp_path):
         fetch_bytes=fake_fetch,
     )
     assert calls == []
+
+
+def test_ensure_tinyasr_library_rejects_oversized_archive_and_dll(tmp_path, monkeypatch):
+    import io
+    import zipfile
+
+    dest = tmp_path / "tinyasr.dll"
+    monkeypatch.setattr(tinyasr_module, "_MAX_TINYASR_ARCHIVE_BYTES", 10)
+    with pytest.raises(RuntimeError, match="archive.*byte limit"):
+        tinyasr_module.ensure_tinyasr_library(
+            dest,
+            download_url="https://example.invalid/tinyasr.zip",
+            fetch_bytes=lambda _url: b"x" * 11,
+            sleep=lambda _: None,
+        )
+    assert not dest.exists()
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("tinyasr.dll", b"12345")
+    archive = buf.getvalue()
+    monkeypatch.setattr(tinyasr_module, "_MAX_TINYASR_ARCHIVE_BYTES", len(archive) + 1)
+    monkeypatch.setattr(tinyasr_module, "_MAX_TINYASR_DLL_BYTES", 4)
+    with pytest.raises(RuntimeError, match="DLL.*byte limit"):
+        tinyasr_module.ensure_tinyasr_library(
+            dest,
+            download_url="https://example.invalid/tinyasr.zip",
+            fetch_bytes=lambda _url: archive,
+            sleep=lambda _: None,
+        )
+    assert not dest.exists()
 
 
 def test_ensure_tinyasr_library_rejects_sha256_mismatch(tmp_path):

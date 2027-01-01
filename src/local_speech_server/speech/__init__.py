@@ -5,6 +5,7 @@ anything, or require a GPU. Models load on first use so the UI starts
 instantly and ``--help`` works on any machine.
 """
 
+from local_speech_server.speech.http_client import SpeechServerError
 from local_speech_server.speech.speaker import Speaker, VoiceMissingError
 from local_speech_server.speech.text import (
     SUPPORTED_LANGUAGES,
@@ -39,6 +40,7 @@ __all__ = [
     "WHISPER_MODELS",
     "SentenceSplitter",
     "Speaker",
+    "SpeechServerError",
     "TinyAsrModelInfo",
     "TinyAsrRuntime",
     "Transcriber",
